@@ -866,7 +866,7 @@ export class UniverseSandbox {
     this.universeLayer = null;
 
     this.scaleMode = 1;
-    this.mouseCaptured = true;
+    this.mouseCaptured = false;
     this._clickStart = null;
     this._labelPool = [];
     this._overUiEl = false;
@@ -1352,6 +1352,8 @@ export class UniverseSandbox {
           candidates.push({
             kind: "proc_planet",
             key: `proc:${v.system.key}:${idx}`,
+            sysKey: v.system.key,
+            index: idx,
             name: rec.name,
             subtitle: `${kindLabel}  ·  ${rec.semiMajorAu.toFixed(2)} AU  ·  ${formatDistance(dist)} away`,
             absPos: [...bodyAbs],
@@ -1399,6 +1401,8 @@ export class UniverseSandbox {
           best = {
             kind: "proc_planet",
             key: `proc:${v.system.key}:${idx}`,
+            sysKey: v.system.key,
+            index: idx,
             name: rec.name,
             subtitle: `${rec.kind} planet · ${rec.semiMajorAu.toFixed(2)} AU`,
             absPos: [...bAbs],
@@ -1796,10 +1800,15 @@ export class UniverseSandbox {
       if (!start || this._overUiEl) return;
       const moved = Math.hypot(e.clientX - start[0], e.clientY - start[1]);
       if (moved >= 12) return;
-      if (!this.mouseCaptured) {
+      if (!this.mouseCaptured || !this.mouse.locked) {
         const t = !this.rig.isTravelling ? this.pickTarget() : null;
         this.mouseCaptured = true;
-        this.canvas.requestPointerLock?.();
+        if (this.canvas.requestPointerLock && document.pointerLockElement !== this.canvas) {
+          try {
+            const p = this.canvas.requestPointerLock();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch {}
+        }
         if (t) this._activateTarget(t);
       } else if (!this.rig.isTravelling) {
         const t = this.pickTarget();
