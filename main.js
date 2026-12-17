@@ -867,6 +867,12 @@ export class UniverseSandbox {
 
     this.scaleMode = 1;
     this.mouseCaptured = true;
+    this._clickStart = null;
+    this._labelPool = [];
+    this._overUiEl = false;
+    if (this.hudEls.speedMaxLabel) {
+      this.hudEls.speedMaxLabel.textContent = formatSpeed(10.0 ** LOG_SPEED_MAX);
+    }
     this.trackedTarget = null;
     this._trackedPos = null;
     this.hoverTarget = null;
@@ -1807,12 +1813,6 @@ export class UniverseSandbox {
         this._clearTracking();
         this.hoverTarget = null;
         this.mouseCaptured = false;
-    this._clickStart = null;
-    this._labelPool = [];
-    this._overUiEl = false;
-    if (this.hudEls.speedMaxLabel) {
-      this.hudEls.speedMaxLabel.textContent = formatSpeed(10.0 ** LOG_SPEED_MAX);
-    }
         document.exitPointerLock?.();
       } else if (k === "tab" || k === "m") {
         e.preventDefault();
@@ -1971,7 +1971,7 @@ export class UniverseSandbox {
     this._updateClipPlanes();
 
     this.hoverTarget = (!editing && !this.rig.isTravelling && !this._overUiEl) ? this.pickTarget() : null;
-    this._updateHud();
     this.renderer.render(this.scene, this.camera);
+    this._updateHud();
   }
 }
