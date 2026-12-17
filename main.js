@@ -1355,31 +1355,112 @@ export class UniverseSandbox {
     if (fly) this._flyForMode(mode);
   }
 
+  _mode1Target() {
+    const camAbs = this.rig.positionAbs;
+    let best = null;
+    let bestDist = Infinity;
+    for (const v of this.systemViews.values()) {
+      if (!v.local || v.system.isSol) continue;
+      for (const [idx, rec, bAbs, radius] of v.local.pickables()) {
+        const d = vDist(bAbs, camAbs);
+        if (d < bestDist) {
+          bestDist = d;
+          best = {
+            kind: "proc_planet",
+            key: `proc:${v.system.key}:${idx}`,
+            name: rec.name,
+            subtitle: `${rec.kind} planet · ${rec.semiMajorAu.toFixed(2)} AU`,
+            absPos: [...bAbs],
+            radiusKm: radius,
+          };
+        }
+      }
+    }
+    if (best) return best;
+    const earth = this.solar.bodyAbs("earth");
+    return {
+      kind: "body",
+      key: "body:earth",
+      name: "Earth",
+      subtitle: this.solar.bodySpec("earth").info,
+      absPos: [...earth],
+      ref: "earth",
+      radiusKm: this.solar.bodyRadiusKm("earth"),
+    };
+  }
+
   _flyForMode(mode) {
     const camAbs = this.rig.positionAbs;
     if (mode === 1) {
-      const earth = this.solar.bodyAbs("earth");
-      this._launchTravel({
-        kind: "body", key: "body:earth", name: "Earth",
-        subtitle: this.solar.bodySpec("earth").info, absPos: [...earth], ref: "earth",
-        radiusKm: this.solar.bodyRadiusKm("earth"),
-      });
-    } else if (mode === 2) {
-      const dir = [0.30, 0.88, 0.36];
-      const dl = vNorm(dir);
-      const dest = vAdd(this.solar.sunAbs, vScale(dir, (42.0 * gen.KM_PER_AU) / dl));
+      const target = this._mode1Target();
+      if (target) this._launchTravel(target);
+      return;
+    }
+    if (mode === 2) {
+      const rawDir = [0.30, 0.88, 0.36];
+      const dl = vNorm(rawDir) || 1.0;
+      const dir = vScale(rawDir, 1.0 / dl);
+      let bestView = null;
+      let bestDist = Infinity;
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        const d = vDist(v.system.positionKm, camAbs);
+        if (d < bestDist) { bestDist = d; bestView = v; }
+      }
+      const dSun = vDist(this.solar.sunAbs, camAbs);
+      const nearSol = this.solar.visible && dSun < 0.05 * gen.KM_PER_LY;
+      if (bestView && !nearSol) {
+        const sys = bestView.system;
+        const maxA = bestView.local.bodies.reduce((m, b) => Math.max(m, b.aKm), 2.0 * gen.KM_PER_AU);
+        const radius = maxA * 1.45;
+        this._clearTracking();
+        this.rig.flyTo(vAdd(sys.positionKm, vScale(dir, radius)), sys.positionKm, null, `${sys.name} System`);
+        return;
+      }
+      if (this.solar.visible || dSun < 0.08 * gen.KM_PER_LY) {
+        this._clearTracking();
+        this.rig.flyTo(vAdd(this.solar.sunAbs, vScale(dir, 42.0 * gen.KM_PER_AU)), this.solar.sunAbs, null, "Sol System");
+        return;
+      }
+      if (this.systemViews.size > 0) {
+        let nearest = null, nd = Infinity;
+        for (const v of this.systemViews.values()) {
+          const d = vDist(v.system.positionKm, camAbs);
+          if (d < nd) { nd = d; nearest = v; }
+        }
+        if (nearest) {
+          this._clearTracking();
+          this.rig.flyTo(vAdd(nearest.system.positionKm, vScale(dir, 4.0 * gen.KM_PER_AU)), nearest.system.positionKm, null, `${nearest.system.name} System`);
+          return;
+        }
+      }
       this._clearTracking();
-      this.rig.flyTo(dest, this.solar.sunAbs, null, "Sol System");
-    } else if (mode === 3) {
+      this.rig.flyTo(vAdd(this.solar.sunAbs, vScale(dir, 42.0 * gen.KM_PER_AU)), this.solar.sunAbs, null, "Sol System");
+      return;
+    }
+    if (mode === 3) {
       const g = this._currentGalaxy();
       if (!g) return;
       this.focusGalaxy = g;
       this._launchTravel({ kind: "galaxy", key: `gal:${g.key}`, name: g.name, subtitle: gen.galaxyCatalog(g), absPos: g.centerKm, ref: g, radiusKm: g.radiusKm });
-    } else if (mode === 4) {
+      return;
+    }
+    if (mode === 4) {
       const g = this._currentGalaxy();
       if (!g) return;
       const normal = [g.basis[0][1], g.basis[1][1], g.basis[2][1]];
-      const dest = vAdd(g.centerKm, vScale(normal, 3.4 * gen.GALAXY_SECTOR_SIZE_KM));
+      const bx = [g.basis[0][0], g.basis[1][0], g.basis[2][0]];
+      const approach = vSub(camAbs, g.centerKm);
+      const len = vNorm(approach);
+      const aNorm = len > 1e-6 ? vScale(approach, 1.0 / len) : bx;
+      const sideSign = vDot(aNorm, normal) >= 0 ? 1.0 : -1.0;
+      const proj = vDot(aNorm, normal);
+      const sideRaw = vSub(aNorm, vScale(normal, proj));
+      const sideLen = vNorm(sideRaw);
+      const side = sideLen > 1e-6 ? vScale(sideRaw, 1.0 / sideLen) : bx;
+      const d = vAdd(vScale(normal, sideSign * 0.88), vScale(side, 0.45));
+      const dl = vNorm(d) || 1.0;
+      const dest = vAdd(g.centerKm, vScale(d, (3.4 * gen.GALAXY_SECTOR_SIZE_KM) / dl));
       this._clearTracking();
       this.rig.flyTo(dest, g.centerKm, null, "Universe Overview");
     }
@@ -1413,16 +1494,25 @@ export class UniverseSandbox {
       const len = vNorm(approach);
       const aNorm = len > 1e-6 ? vScale(approach, 1 / len) : bx;
       const sideSign = vDot(aNorm, normal) >= 0 ? 1.0 : -1.0;
+      const sideRaw = vSub(aNorm, vScale(normal, vDot(aNorm, normal)));
+      const sideLen = vNorm(sideRaw);
+      const side = sideLen > 1e-6 ? vScale(sideRaw, 1 / sideLen) : bx;
       const d = target.kind === "galaxy"
-        ? vAdd(vScale(normal, sideSign * 0.88), vScale(bx, 0.45))
-        : vAdd(vScale(normal, sideSign * 0.94), vScale(bx, 0.28));
+        ? vAdd(vScale(normal, sideSign * 0.88), vScale(side, 0.45))
+        : vAdd(vScale(normal, sideSign * 0.94), vScale(side, 0.28));
       const dl = vNorm(d) || 1.0;
       const factor = target.kind === "galaxy" ? GALAXY_VISTA_FACTOR : CORE_APPROACH_FACTOR;
       dest = vAdd(g.centerKm, vScale(d, (g.radiusKm * factor) / dl));
       look = g.centerKm;
     } else if (target.kind === "system") {
-      dest = vAdd(target.ref.positionKm, [0.25 * gen.KM_PER_AU, 0.18 * gen.KM_PER_AU, 0.35 * gen.KM_PER_AU]);
-      look = target.ref.positionKm;
+      const sysPos = target.ref.positionKm;
+      const inc = vSub(camAbs, sysPos);
+      const len = vNorm(inc);
+      const base = len > 1e-6 ? vScale(inc, 1 / len) : [0.55, 0.32, 0.77];
+      const dir = vAdd(base, [0.14, 0.28, 0.20]);
+      const dl = vNorm(dir) || 1.0;
+      dest = vAdd(sysPos, vScale(dir, (SYSTEM_TARGET_OFFSET_AU * gen.KM_PER_AU) / dl));
+      look = sysPos;
     } else {
       const bodyAbs = target.absPos;
       const radius = target.radiusKm || 10000;
@@ -1438,6 +1528,18 @@ export class UniverseSandbox {
       look = bodyAbs;
     }
     this.rig.flyTo(dest, look, null, target.name);
+    this.hoverTarget = null;
+    if (this.hudEls.tooltip) this.hudEls.tooltip.style.display = "none";
+    if (this.hudEls.hoverReticle) this.hudEls.hoverReticle.style.display = "none";
+  }
+
+  _galaxyRegion(galaxy, distance) {
+    const frac = distance / Math.max(1.0, galaxy.radiusKm);
+    if (frac < 0.20) return "GALACTIC CORE";
+    if (frac < 0.60) return "INNER DISK";
+    if (frac < 1.05) return "OUTER DISK";
+    if (frac < 1.25) return "OUTER HALO";
+    return "APPROACH";
   }
 
   locationBreadcrumb() {
@@ -1449,22 +1551,46 @@ export class UniverseSandbox {
         `${Math.round(this.rig.travelProgress * 100)}%  ·  ${formatDistance(rem)} remaining  ·  Esc cancels`,
       ];
     }
-    if (this.scaleMode === 4) {
+    const mode = this.scaleMode;
+    if (mode === 4) {
       if (this.nearbyGalaxies.length) {
         const g = this.nearbyGalaxies[0];
         return ["UNIVERSE", `Nearest galaxy: ${g.name}  ·  ${formatDistance(vDist(g.centerKm, camAbs))}`];
       }
       return ["UNIVERSE", "Cosmic sectors"];
     }
-    if (this.scaleMode === 3) {
+    if (mode === 3) {
       const g = this.activeGalaxy || this.nearbyGalaxies[0] || this._currentGalaxy();
       return g ? [g.name.toUpperCase(), gen.galaxyCatalog(g)] : ["GALAXY", "Intergalactic space"];
+    }
+    for (const v of this.systemViews.values()) {
+      if (!v.local || v.system.isSol) continue;
+      const dStar = vDist(v.system.positionKm, camAbs);
+      if (dStar < LOCAL_DETAIL_RADIUS_KM * 1.2) {
+        const sys = v.system;
+        const gal = this.field ? this.field.galaxyForSector(sys.galaxySector) : null;
+        const galName = gal ? gal.name.toUpperCase() : "UNKNOWN GALAXY";
+        const title = `${sys.name.toUpperCase()} — ${galName}`;
+        if (mode === 1) {
+          let bestP = null, bestPd = Infinity;
+          for (const [, rec, bAbs] of v.local.pickables()) {
+            const pd = vDist(bAbs, camAbs);
+            if (pd < bestPd) { bestPd = pd; bestP = rec.name; }
+          }
+          if (bestP !== null) {
+            return [title, `Nearest planet: ${bestP}  ·  ${formatDistance(bestPd)}`];
+          }
+        }
+        const spectral = gen.spectralInfo(sys.spectral)[2];
+        const planets = sys.planetCount === 0 ? "no planets" : (sys.planetCount === 1 ? "1 planet" : `${sys.planetCount} planets`);
+        return [title, `${spectral}  ·  ${planets}  ·  ${formatDistance(dStar)} from star`];
+      }
     }
     if (this.solar.visible) {
       const dSun = vDist(this.solar.sunAbs, camAbs);
       if (dSun < 0.08 * gen.KM_PER_LY) {
         const title = "SOL SYSTEM — MILKY WAY";
-        if (this.scaleMode === 1) {
+        if (mode === 1) {
           let bestK = "earth", bestD = Infinity;
           for (const k of this.solar.bodyKeys) {
             const d = vDist(this.solar.bodyAbs(k), camAbs);
@@ -1479,6 +1605,109 @@ export class UniverseSandbox {
       return [this.nearbyGalaxies[0].name.toUpperCase(), gen.galaxyCatalog(this.nearbyGalaxies[0])];
     }
     return ["UNIVERSE", "No galaxy in range"];
+  }
+
+  _updateScreenLabels() {
+    const layer = this.hudEls.labelsLayer;
+    if (!layer) return;
+    const labels = [];
+    const camAbs = this.rig.positionAbs;
+    const w = window.innerWidth;
+    const ht = window.innerHeight;
+    const fovRad = (this.camera.fov * Math.PI) / 180.0;
+    const kPx = (ht * 0.5) / Math.tan(fovRad * 0.5);
+    const padX = w * 0.05;
+    const topLim = 84;
+    const botLim = ht - 108;
+
+    if (this.scaleMode === 3) {
+      const visGal = [];
+      for (const v of this.galaxyViews.values()) {
+        if (v.brightness < 0.22) continue;
+        const pr = this._projectToScreen(v.galaxy.centerKm);
+        if (!pr) continue;
+        const d = Math.max(1.0, vDist(v.galaxy.centerKm, camAbs));
+        const rPx = (v.galaxy.radiusKm / d) * kPx * 0.74;
+        if (rPx < 24 || rPx > ht * 0.55) continue;
+        const ly = pr.sy + rPx + 15;
+        if (pr.sx < padX || pr.sx > w - padX || ly < topLim || ly > botLim) continue;
+        visGal.push([rPx, v.galaxy.name.toUpperCase(), pr.sx, ly]);
+      }
+      visGal.sort((a, b) => b[0] - a[0]);
+      for (const [, name, x, y] of visGal.slice(0, 22)) {
+        labels.push([name, x, y, 12, "rgba(173, 214, 255, 0.88)"]);
+      }
+    }
+
+    if (this.solar.visible && (this.scaleMode === 1 || this.scaleMode === 2)) {
+      for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        const [bAbs, rad] = this._solarBodyAbsRadius(key);
+        const pr = this._projectToScreen(bAbs);
+        if (!pr) continue;
+        const d = Math.max(1.0, vDist(bAbs, camAbs));
+        const rPx = Math.atan(rad / d) * kPx;
+        const ly = pr.sy + Math.max(rPx, 2) + 14;
+        if (pr.sx < padX || pr.sx > w - padX || ly < topLim || ly > botLim) continue;
+        let name, color;
+        if (key === "sun") { name = "SUN"; color = "rgba(255, 224, 173, 0.92)"; }
+        else if (key === "moon") { name = "MOON"; color = "rgba(204, 219, 240, 0.82)"; }
+        else { name = key.toUpperCase(); color = "rgba(209, 230, 255, 0.88)"; }
+        labels.push([name, pr.sx, ly, 11, color]);
+      }
+    }
+
+    if (this.scaleMode === 1 || this.scaleMode === 2) {
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        const sys = v.system;
+        const sp = this._projectToScreen(sys.positionKm);
+        if (sp) {
+          const d = Math.max(1.0, vDist(sys.positionKm, camAbs));
+          const rPx = Math.atan(sys.starRadiusKm / d) * kPx;
+          const ly = sp.sy + Math.max(rPx, 2) + 14;
+          if (sp.sx >= padX && sp.sx <= w - padX && ly >= topLim && ly <= botLim) {
+            const c = sys.starColor;
+            labels.push([
+              sys.name.toUpperCase(),
+              sp.sx,
+              ly,
+              11.5,
+              `rgba(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}, 0.95)`,
+            ]);
+          }
+        }
+        for (const [, rec, bAbs, rad] of v.local.pickables()) {
+          const pr = this._projectToScreen(bAbs);
+          if (!pr) continue;
+          const d = Math.max(1.0, vDist(bAbs, camAbs));
+          const rPx = Math.atan(rad / d) * kPx;
+          const ly = pr.sy + Math.max(rPx, 2) + 13;
+          if (pr.sx < padX || pr.sx > w - padX || ly < topLim || ly > botLim) continue;
+          labels.push([rec.name.toUpperCase(), pr.sx, ly, 10.5, "rgba(217, 237, 255, 0.88)"]);
+        }
+      }
+    }
+
+    while (this._labelPool.length < labels.length) {
+      const el = document.createElement("div");
+      el.className = "world-label";
+      layer.appendChild(el);
+      this._labelPool.push(el);
+    }
+    for (let i = 0; i < this._labelPool.length; i++) {
+      const el = this._labelPool[i];
+      if (i < labels.length) {
+        const [text, x, y, size, color] = labels[i];
+        el.style.display = "block";
+        el.textContent = text;
+        el.style.left = `${x.toFixed(1)}px`;
+        el.style.top = `${y.toFixed(1)}px`;
+        el.style.fontSize = `${size}px`;
+        el.style.color = color;
+      } else {
+        el.style.display = "none";
+      }
+    }
   }
 
   toggleFullscreen() {
@@ -1526,6 +1755,16 @@ export class UniverseSandbox {
     this.canvas.addEventListener("mousedown", (e) => {
       if (e.button === 2) { this.mouse.right = true; return; }
       if (e.button !== 0) return;
+      this._clickStart = [e.clientX, e.clientY];
+    });
+    window.addEventListener("mouseup", (e) => {
+      if (e.button === 2) { this.mouse.right = false; return; }
+      if (e.button !== 0) return;
+      const start = this._clickStart;
+      this._clickStart = null;
+      if (!start || this._overUiEl) return;
+      const moved = Math.hypot(e.clientX - start[0], e.clientY - start[1]);
+      if (moved >= 12) return;
       if (!this.mouseCaptured) {
         const t = !this.rig.isTravelling ? this.pickTarget() : null;
         this.mouseCaptured = true;
@@ -1536,7 +1775,6 @@ export class UniverseSandbox {
         if (t) this._activateTarget(t);
       }
     });
-    window.addEventListener("mouseup", (e) => { if (e.button === 2) this.mouse.right = false; });
     this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
     document.addEventListener("pointerlockchange", () => {
@@ -1544,6 +1782,7 @@ export class UniverseSandbox {
       this.mouseCaptured = this.mouse.locked;
     });
     document.addEventListener("mousemove", (e) => {
+      this._overUiEl = !this.mouseCaptured && Boolean(e.target?.closest?.(".hud-interactive"));
       this.mouse.x = e.clientX;
       this.mouse.y = e.clientY;
       if (this.mouse.locked || this.mouse.right) {
@@ -1552,7 +1791,7 @@ export class UniverseSandbox {
       }
     });
     window.addEventListener("wheel", (e) => {
-      if (e.target.closest(".panel")) return;
+      if (!this.mouseCaptured && e.target?.closest?.(".hud-interactive")) return;
       this.rig.nudgeSpeed(e.deltaY < 0 ? 1.0 : -1.0);
     }, { passive: true });
     window.addEventListener("keydown", (e) => {
@@ -1566,7 +1805,14 @@ export class UniverseSandbox {
       else if (k === "escape") {
         this.rig.cancelTravel();
         this._clearTracking();
+        this.hoverTarget = null;
         this.mouseCaptured = false;
+    this._clickStart = null;
+    this._labelPool = [];
+    this._overUiEl = false;
+    if (this.hudEls.speedMaxLabel) {
+      this.hudEls.speedMaxLabel.textContent = formatSpeed(10.0 ** LOG_SPEED_MAX);
+    }
         document.exitPointerLock?.();
       } else if (k === "tab" || k === "m") {
         e.preventDefault();
@@ -1594,7 +1840,19 @@ export class UniverseSandbox {
 
     const spd = rig.dynamicSpeedActive ? `${rig.effectiveSpeedLabel} · AUTO` : rig.dynamicSpeedEnabled ? `${rig.speedLabel} · AUTO` : rig.speedLabel;
     h.speedReadout.textContent = spd;
-    h.speedSlider.value = rig.speedFraction.toFixed(4);
+    const frac = Math.min(1, Math.max(0, rig.speedFraction));
+    h.speedSlider.value = frac.toFixed(4);
+    const pct = `${(frac * 100).toFixed(2)}%`;
+    if (h.sliderFill) h.sliderFill.style.width = pct;
+    if (h.sliderHandle) h.sliderHandle.style.left = pct;
+    if (h.transitBar && h.transitFill) {
+      if (rig.isTravelling && rig.travel) {
+        h.transitBar.style.display = "block";
+        h.transitFill.style.width = `${Math.min(100, Math.max(0, rig.travelProgress * 100)).toFixed(1)}%`;
+      } else {
+        h.transitBar.style.display = "none";
+      }
+    }
     h.btnAutoSlow.textContent = rig.dynamicSpeedEnabled ? "AUTO-SLOW: ON" : "AUTO-SLOW: OFF";
     h.btnAutoSlow.classList.toggle("active", rig.dynamicSpeedEnabled);
     h.scaleButtons.forEach((b) => b.classList.toggle("active", Number(b.dataset.mode) === this.scaleMode));
@@ -1611,14 +1869,33 @@ export class UniverseSandbox {
     h.infoShifts.textContent = String(rig.originShifts);
     h.infoOffset.textContent = formatDistance(vNorm(rig.positionLocal));
 
-    // Tooltip
+    // Tooltip & snapping hover reticle
     if (this.hoverTarget && !this.rig.isTravelling) {
+      const t = this.hoverTarget;
+      const pr = this._projectToScreen(t.absPos);
+      const w = window.innerWidth, ht = window.innerHeight;
+      const sx = pr ? pr.sx : w * 0.5;
+      const sy = pr ? pr.sy : ht * 0.5;
+      if (h.hoverReticle) {
+        h.hoverReticle.style.display = "block";
+        h.hoverReticle.style.left = `${sx.toFixed(1)}px`;
+        h.hoverReticle.style.top = `${sy.toFixed(1)}px`;
+      }
+      const kindMap = { galaxy: "GALAXY", core: "CORE", system: "STAR", body: "PLANET", proc_planet: "PLANET" };
+      if (h.tooltipKind) h.tooltipKind.textContent = kindMap[t.kind] || "";
       h.tooltip.style.display = "block";
-      h.tooltipName.textContent = this.hoverTarget.name;
-      h.tooltipSub.textContent = this.hoverTarget.subtitle;
+      h.tooltipName.textContent = t.name;
+      h.tooltipSub.textContent = t.subtitle;
+      const tx = Math.min(w - 260, Math.max(16, sx + 28));
+      const ty = Math.min(ht - 130, Math.max(82, sy - 20));
+      h.tooltip.style.left = `${tx.toFixed(1)}px`;
+      h.tooltip.style.top = `${ty.toFixed(1)}px`;
     } else {
       h.tooltip.style.display = "none";
+      if (h.hoverReticle) h.hoverReticle.style.display = "none";
     }
+
+    this._updateScreenLabels();
 
     // Nearest POI Arrow
     const target = this.nearestInterestTarget();
@@ -1664,6 +1941,10 @@ export class UniverseSandbox {
     this._lastTime = now;
 
     const editing = this._isEditing();
+    if (editing && this.mouseCaptured) {
+      this.mouseCaptured = false;
+      document.exitPointerLock?.();
+    }
     this.rig.controlsEnabled = !editing;
     this.rig.lookEnabled = !editing;
     this.rig.cursorLocked = this.mouseCaptured && !editing;
@@ -1689,7 +1970,7 @@ export class UniverseSandbox {
     this._updateWorld(dt);
     this._updateClipPlanes();
 
-    this.hoverTarget = (!editing && !this.rig.isTravelling) ? this.pickTarget() : null;
+    this.hoverTarget = (!editing && !this.rig.isTravelling && !this._overUiEl) ? this.pickTarget() : null;
     this._updateHud();
     this.renderer.render(this.scene, this.camera);
   }

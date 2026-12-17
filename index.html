@@ -6,13 +6,15 @@
   <title>STELLAR ATLAS</title>
   <style>
     :root {
-      --bg: rgba(8, 12, 22, 0.78);
-      --border: rgba(130, 175, 255, 0.24);
-      --text: #e6eefc;
-      --muted: #8ea2c8;
-      --accent: #74b4ff;
-      --accent-soft: rgba(116, 180, 255, 0.18);
-      --warn: #ffc878;
+      --bg: rgba(9, 14, 27, 0.88);
+      --bg-chip: rgba(6, 9, 18, 0.82);
+      --border: rgba(115, 165, 255, 0.28);
+      --text: #eef4ff;
+      --dim: #8ea4c9;
+      --accent: #6db4ff;
+      --accent-line: rgba(140, 191, 255, 0.78);
+      --gold: #ffd47a;
+      --gold-dim: rgba(255, 212, 122, 0.28);
     }
 
     * {
@@ -51,49 +53,101 @@
       pointer-events: auto;
     }
 
-    /* Top-left breadcrumb */
+    /* World-projected 3D labels (planets, stars, galaxies) */
+    #labelsLayer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+      overflow: hidden;
+    }
+
+    .world-label {
+      position: fixed;
+      transform: translate(-50%, -50%);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.11em;
+      white-space: nowrap;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95), 0 0 2px rgba(0, 0, 0, 0.95);
+      pointer-events: none;
+    }
+
+    /* Top-center breadcrumb panel (_build_crumb) */
     .crumb {
       position: fixed;
-      top: 18px;
-      left: 22px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(560px, 52vw);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--accent-line);
+      border-radius: 3px;
+      padding: 8px 16px 9px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(8px);
     }
 
     .crumb-title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
-      letter-spacing: 0.14em;
-      color: #f4f8ff;
+      letter-spacing: 0.12em;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .crumb-sub {
+      margin-top: 3px;
       font-size: 11px;
-      letter-spacing: 0.16em;
-      color: var(--muted);
-      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    /* Top-right nav buttons */
+    /* Transit progress bar (_build_transit_bar) */
+    .transit-bar {
+      position: fixed;
+      top: 72px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(560px, 52vw);
+      height: 5px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 2px;
+      overflow: hidden;
+      display: none;
+    }
+
+    .transit-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--gold);
+      box-shadow: 0 0 8px rgba(255, 212, 122, 0.65);
+    }
+
+    /* Top-right corner buttons */
     .nav {
       position: fixed;
-      top: 16px;
-      right: 18px;
+      top: 12px;
+      right: 14px;
       display: flex;
-      gap: 8px;
+      gap: 6px;
     }
 
     .btn {
       background: var(--bg);
       border: 1px solid var(--border);
       color: var(--text);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       letter-spacing: 0.12em;
-      padding: 7px 12px;
-      border-radius: 6px;
+      padding: 6px 11px;
+      border-radius: 3px;
       cursor: pointer;
       backdrop-filter: blur(8px);
       transition: border-color 0.15s, background 0.15s, color 0.15s;
@@ -101,29 +155,81 @@
 
     .btn:hover {
       border-color: var(--accent);
-      background: rgba(20, 32, 58, 0.9);
+      background: rgba(24, 38, 68, 0.94);
     }
 
     .btn.active {
       border-color: var(--accent);
-      background: var(--accent-soft);
+      background: rgba(109, 180, 255, 0.22);
       color: #fff;
     }
 
-    /* Collapsible panels */
-    .panel {
+    /* Top-right Scale Mode panel (_build_scale_panel) */
+    .scale-panel {
       position: fixed;
-      top: 56px;
-      right: 18px;
-      width: 300px;
-      padding: 14px 16px;
+      top: 46px;
+      right: 14px;
+      width: 280px;
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-top: 2px solid var(--accent);
+      border-radius: 3px;
+      padding: 9px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    }
+
+    .scale-panel-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+
+    .scale-btn {
+      width: 100%;
+      text-align: left;
+      padding: 6px 10px;
+      font-size: 10.5px;
+      letter-spacing: 0.06em;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(115, 165, 255, 0.16);
+      color: var(--text);
+      border-radius: 2px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+
+    .scale-btn:hover {
+      background: rgba(109, 180, 255, 0.14);
+      border-color: rgba(109, 180, 255, 0.5);
+    }
+
+    .scale-btn.active {
+      background: rgba(109, 180, 255, 0.24);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    /* Collapsible panels (top-left below breadcrumb / right below scale panel) */
+    .panel {
+      position: fixed;
+      top: 204px;
+      right: 14px;
+      width: 280px;
+      padding: 12px 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--accent);
+      border-radius: 3px;
       backdrop-filter: blur(12px);
       display: none;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
       font-size: 12px;
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     }
@@ -133,19 +239,19 @@
     }
 
     .panel-title {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       letter-spacing: 0.14em;
       color: var(--accent);
       text-transform: uppercase;
-      border-bottom: 1px solid rgba(130, 175, 255, 0.15);
-      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(130, 175, 255, 0.16);
+      padding-bottom: 5px;
     }
 
     .field {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
 
     .field-row {
@@ -156,27 +262,27 @@
     }
 
     .label {
-      font-size: 11px;
-      color: var(--muted);
+      font-size: 10.5px;
+      color: var(--dim);
       letter-spacing: 0.08em;
       text-transform: uppercase;
     }
 
     .seed-row {
       display: flex;
-      gap: 6px;
+      gap: 5px;
     }
 
     .seed-input {
       flex: 1;
       min-width: 0;
-      background: rgba(4, 8, 16, 0.85);
+      background: rgba(4, 8, 16, 0.9);
       border: 1px solid var(--border);
-      border-radius: 5px;
+      border-radius: 3px;
       color: var(--text);
-      padding: 6px 8px;
+      padding: 5px 8px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
+      font-size: 11.5px;
       outline: none;
     }
 
@@ -184,7 +290,7 @@
       border-color: var(--accent);
     }
 
-    input[type="range"] {
+    .sens-slider {
       width: 100%;
       accent-color: var(--accent);
       cursor: pointer;
@@ -193,18 +299,18 @@
     .kv-list {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
 
     .kv {
       display: flex;
       justify-content: space-between;
       gap: 10px;
-      font-size: 11.5px;
+      font-size: 11px;
     }
 
     .kv span:first-child {
-      color: var(--muted);
+      color: var(--dim);
     }
 
     .kv span:last-child {
@@ -213,67 +319,149 @@
       text-align: right;
     }
 
-    /* Bottom bar */
+    /* Bottom-left Mode Chip (_build_mode_chip) */
     .bottom-left {
       position: fixed;
-      bottom: 18px;
-      left: 22px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
+      bottom: 12px;
+      left: 14px;
+      min-width: 300px;
+      background: var(--bg-chip);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 7px 12px 8px;
+      backdrop-filter: blur(8px);
     }
 
     .mode-chip {
       font-size: 11px;
       font-weight: 700;
-      letter-spacing: 0.14em;
+      letter-spacing: 0.12em;
       color: var(--accent);
     }
 
     .coords {
+      margin-top: 2px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: var(--muted);
-      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+      font-size: 10.5px;
+      color: var(--dim);
     }
 
-    .bottom-center {
+    /* Bottom-center Thrust Speed panel (_build_speed_panel) */
+    .speed-panel {
       position: fixed;
-      bottom: 16px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .scale-row {
-      display: flex;
-      gap: 6px;
-    }
-
-    .speed-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
+      width: min(620px, 48vw);
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px 12px;
+      border-top: 2px solid var(--gold);
+      border-radius: 3px;
+      padding: 8px 18px 9px;
       backdrop-filter: blur(8px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    .speed-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 6px;
+    }
+
+    .speed-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--accent);
     }
 
     .speed-readout {
-      min-width: 145px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11.5px;
-      color: #f4f8ff;
-      text-align: right;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--gold);
+      letter-spacing: 0.04em;
     }
 
-    .speed-row input[type="range"] {
-      width: 150px;
+    .slider-wrap {
+      position: relative;
+      height: 22px;
+      display: flex;
+      align-items: center;
+    }
+
+    .slider-track {
+      position: relative;
+      width: 100%;
+      height: 5px;
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 1px;
+    }
+
+    .slider-tick {
+      position: absolute;
+      top: 50%;
+      width: 1.5px;
+      height: 13px;
+      background: rgba(255, 255, 255, 0.30);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+
+    .slider-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      height: 100%;
+      width: 50%;
+      background: var(--gold);
+      pointer-events: none;
+    }
+
+    .slider-handle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 9px;
+      height: 19px;
+      background: #fff2d1;
+      border: 1px solid rgba(0, 0, 0, 0.45);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      box-shadow: 0 0 6px rgba(255, 212, 122, 0.45);
+    }
+
+    #speedSlider {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .speed-foot {
+      margin-top: 3px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 9.5px;
+      letter-spacing: 0.08em;
+      color: var(--dim);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Bottom-right control hint strip (hint_text) */
+    .hint-strip {
+      position: fixed;
+      bottom: 14px;
+      right: 16px;
+      font-size: 9.5px;
+      letter-spacing: 0.09em;
+      color: rgba(142, 164, 201, 0.78);
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
     }
 
     /* Crosshair */
@@ -281,8 +469,8 @@
       position: fixed;
       top: 50%;
       left: 50%;
-      width: 18px;
-      height: 18px;
+      width: 16px;
+      height: 16px;
       transform: translate(-50%, -50%);
       display: none;
     }
@@ -291,51 +479,79 @@
     .crosshair::after {
       content: "";
       position: absolute;
-      background: rgba(210, 232, 255, 0.72);
+      background: rgba(204, 240, 255, 0.85);
     }
 
     .crosshair::before {
       top: 50%;
       left: 0;
       width: 100%;
-      height: 1px;
+      height: 1.5px;
       transform: translateY(-50%);
     }
 
     .crosshair::after {
       left: 50%;
       top: 0;
-      width: 1px;
+      width: 1.5px;
       height: 100%;
       transform: translateX(-50%);
+    }
+
+    /* Snapping hover reticle */
+    .hover-reticle {
+      position: fixed;
+      width: 42px;
+      height: 42px;
+      border: 1.5px solid rgba(153, 237, 255, 0.92);
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      display: none;
+      box-shadow: 0 0 10px rgba(153, 237, 255, 0.35);
+      pointer-events: none;
     }
 
     /* Hover tooltip */
     .tooltip {
       position: fixed;
-      top: calc(50% + 24px);
-      left: 50%;
-      transform: translateX(-50%);
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 12px;
-      text-align: center;
+      min-width: 220px;
+      max-width: 340px;
+      background: rgba(9, 15, 29, 0.95);
+      border: 1px solid rgba(115, 204, 255, 0.58);
+      border-radius: 3px;
+      padding: 7px 12px;
       display: none;
       backdrop-filter: blur(8px);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+    }
+
+    .tooltip-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
     }
 
     .tooltip-name {
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 700;
-      letter-spacing: 0.1em;
-      color: #fff;
+      letter-spacing: 0.08em;
+      color: var(--text);
+    }
+
+    .tooltip-kind {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: var(--gold);
+      text-transform: uppercase;
     }
 
     .tooltip-sub {
       font-size: 10.5px;
-      color: var(--muted);
-      letter-spacing: 0.08em;
+      color: var(--dim);
+      letter-spacing: 0.04em;
       margin-top: 2px;
     }
 
@@ -346,9 +562,9 @@
       height: 0;
       border-left: 6px solid transparent;
       border-right: 6px solid transparent;
-      border-bottom: 10px solid var(--warn);
+      border-bottom: 10px solid var(--gold);
       display: none;
-      filter: drop-shadow(0 0 6px rgba(255, 200, 120, 0.6));
+      filter: drop-shadow(0 0 6px rgba(255, 212, 122, 0.6));
     }
 
     .poi-label {
@@ -357,7 +573,7 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 10px;
       letter-spacing: 0.08em;
-      color: var(--warn);
+      color: var(--gold);
       white-space: nowrap;
       text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
       display: none;
@@ -374,16 +590,34 @@
 <body>
   <canvas id="viewport"></canvas>
 
+  <div id="labelsLayer"></div>
+
   <div class="hud">
+    <!-- Top-center breadcrumb -->
     <div class="crumb">
-      <div id="crumbTitle" class="crumb-title">SOLAR SYSTEM</div>
+      <div id="crumbTitle" class="crumb-title">SOL SYSTEM — MILKY WAY</div>
       <div id="crumbSub" class="crumb-sub">LOADING</div>
     </div>
 
+    <!-- Transit bar -->
+    <div id="transitBar" class="transit-bar">
+      <div id="transitFill" class="transit-fill"></div>
+    </div>
+
+    <!-- Top-right corner buttons -->
     <div class="nav hud-interactive">
       <button id="btnSettings" class="btn" type="button">SETTINGS</button>
       <button id="btnControls" class="btn" type="button">CONTROLS</button>
       <button id="btnInfo" class="btn" type="button">INFO</button>
+    </div>
+
+    <!-- Scale Mode panel (matches main.py _build_scale_panel) -->
+    <div class="scale-panel hud-interactive">
+      <div class="scale-panel-title">SCALE MODE</div>
+      <button class="scale-btn active" data-mode="1" type="button">1  PLANET  ·  Interplanetary flight</button>
+      <button class="scale-btn" data-mode="2" type="button">2  SOLAR SYSTEM  ·  Nearby star systems</button>
+      <button class="scale-btn" data-mode="3" type="button">3  GALAXY  ·  Galactic crossing</button>
+      <button class="scale-btn" data-mode="4" type="button">4  UNIVERSE  ·  Cosmic sectors</button>
     </div>
 
     <!-- Settings panel -->
@@ -402,7 +636,7 @@
           <span class="label">Look Sensitivity</span>
           <span id="sensReadout" class="label">1.00x</span>
         </div>
-        <input id="sensSlider" type="range" min="0.2" max="3.0" step="0.05" value="1.0" />
+        <input id="sensSlider" class="sens-slider" type="range" min="0.2" max="3.0" step="0.05" value="1.0" />
       </div>
       <div class="field-row">
         <button id="btnAutoSlow" class="btn active" type="button">AUTO-SLOW: ON</button>
@@ -415,9 +649,9 @@
       <div class="panel-title">Controls</div>
       <div class="kv-list">
         <div class="kv"><span>Move</span><span>WASD</span></div>
-        <div class="kv"><span>Up / Down</span><span>Space / Ctrl</span></div>
+        <div class="kv"><span>Up / Down</span><span>Space / C / Ctrl</span></div>
         <div class="kv"><span>Roll</span><span>Q / E</span></div>
-        <div class="kv"><span>Boost</span><span>Shift</span></div>
+        <div class="kv"><span>Boost / Precision</span><span>Shift / Alt</span></div>
         <div class="kv"><span>Speed</span><span>Mouse Wheel</span></div>
         <div class="kv"><span>Look Lock</span><span>Tab / M / Click</span></div>
         <div class="kv"><span>Free Look</span><span>Right-Drag</span></div>
@@ -442,28 +676,48 @@
       </div>
     </div>
 
+    <!-- Bottom-left mode chip & coords -->
     <div class="bottom-left">
-      <div id="modeChip" class="mode-chip">MODE 1 · SOLAR</div>
+      <div id="modeChip" class="mode-chip">MODE 1 · PLANET</div>
       <div id="coordsText" class="coords">XYZ 0.0, 0.0, 0.0 ly · SEC 0,0,0</div>
     </div>
 
-    <div class="bottom-center hud-interactive">
-      <div class="scale-row">
-        <button class="btn active" data-mode="1" type="button">1 · SOLAR</button>
-        <button class="btn" data-mode="2" type="button">2 · LOCAL</button>
-        <button class="btn" data-mode="3" type="button">3 · GALAXY</button>
-        <button class="btn" data-mode="4" type="button">4 · UNIVERSE</button>
+    <!-- Bottom-center Thrust Speed panel (matches main.py _build_speed_panel) -->
+    <div class="speed-panel hud-interactive">
+      <div class="speed-head">
+        <span class="speed-title">THRUST SPEED</span>
+        <span id="speedReadout" class="speed-readout">1.0 c</span>
       </div>
-      <div class="speed-row">
-        <span id="speedReadout" class="speed-readout">1.0 c · AUTO</span>
+      <div class="slider-wrap">
+        <div class="slider-track">
+          <div class="slider-tick" style="left: 0%"></div>
+          <div class="slider-tick" style="left: 25%"></div>
+          <div class="slider-tick" style="left: 50%"></div>
+          <div class="slider-tick" style="left: 75%"></div>
+          <div class="slider-tick" style="left: 100%"></div>
+          <div id="sliderFill" class="slider-fill"></div>
+          <div id="sliderHandle" class="slider-handle"></div>
+        </div>
         <input id="speedSlider" type="range" min="0" max="1" step="0.0001" value="0.5" />
+      </div>
+      <div class="speed-foot">
+        <span>1 m/s</span>
+        <span>LOGARITHMIC · DRAG OR SCROLL</span>
+        <span id="speedMaxLabel">100.0 Mly/s</span>
       </div>
     </div>
 
+    <!-- Bottom-right hint strip -->
+    <div class="hint-strip">ESC UNLOCK · CLICK LOCK · V AUTO-SLOW · 1-4 SCALE · H HOME · F11</div>
+
     <div id="crosshair" class="crosshair"></div>
+    <div id="hoverReticle" class="hover-reticle"></div>
 
     <div id="tooltip" class="tooltip">
-      <div id="tooltipName" class="tooltip-name"></div>
+      <div class="tooltip-top">
+        <div id="tooltipName" class="tooltip-name"></div>
+        <div id="tooltipKind" class="tooltip-kind"></div>
+      </div>
       <div id="tooltipSub" class="tooltip-sub"></div>
     </div>
 
@@ -477,6 +731,7 @@
     const byId = (id) => document.getElementById(id);
     const canvas = byId("viewport");
     const hudEls = {
+      labelsLayer: byId("labelsLayer"),
       panelSettings: byId("panelSettings"),
       panelControls: byId("panelControls"),
       panelInfo: byId("panelInfo"),
@@ -489,6 +744,11 @@
       sensSlider: byId("sensSlider"),
       sensReadout: byId("sensReadout"),
       speedSlider: byId("speedSlider"),
+      sliderFill: byId("sliderFill"),
+      sliderHandle: byId("sliderHandle"),
+      speedMaxLabel: byId("speedMaxLabel"),
+      transitBar: byId("transitBar"),
+      transitFill: byId("transitFill"),
       btnAutoSlow: byId("btnAutoSlow"),
       btnFullscreen: byId("btnFullscreen"),
       scaleButtons: Array.from(document.querySelectorAll("[data-mode]")),
@@ -496,6 +756,7 @@
       crumbSub: byId("crumbSub"),
       speedReadout: byId("speedReadout"),
       crosshair: byId("crosshair"),
+      hoverReticle: byId("hoverReticle"),
       modeChip: byId("modeChip"),
       coordsText: byId("coordsText"),
       infoSector: byId("infoSector"),
@@ -505,6 +766,7 @@
       infoOffset: byId("infoOffset"),
       tooltip: byId("tooltip"),
       tooltipName: byId("tooltipName"),
+      tooltipKind: byId("tooltipKind"),
       tooltipSub: byId("tooltipSub"),
       poiArrow: byId("poiArrow"),
       poiLabel: byId("poiLabel"),
