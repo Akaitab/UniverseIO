@@ -1339,6 +1339,31 @@ export class UniverseSandbox {
         candidates.push({ kind: "body", key: `body:${key}`, name, subtitle, absPos: p, sx: pr.sx, sy: pr.sy, rPx, ref: key, radiusKm: r });
       }
     }
+    // Planets of the procedural system we are currently visiting (1-to-1 from main.py _collect_targets).
+    if (this.scaleMode === 1 || this.scaleMode === 2) {
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        for (const [idx, rec, bodyAbs, radius] of v.local.pickables()) {
+          const pr = this._projectToScreen(bodyAbs);
+          if (!pr) continue;
+          const dist = Math.max(1, vDist(bodyAbs, camAbs));
+          const rPx = Math.max(16, Math.min(180, Math.atan(radius / dist) * pr.k * 1.15 + 5));
+          const kindLabel = rec.kind === "gas" ? "Gas giant" : "Rocky planet";
+          candidates.push({
+            kind: "proc_planet",
+            key: `proc:${v.system.key}:${idx}`,
+            name: rec.name,
+            subtitle: `${kindLabel}  ·  ${rec.semiMajorAu.toFixed(2)} AU  ·  ${formatDistance(dist)} away`,
+            absPos: [...bodyAbs],
+            sx: pr.sx,
+            sy: pr.sy,
+            rPx,
+            ref: rec,
+            radiusKm: radius,
+          });
+        }
+      }
+    }
 
     let best = null, bestScore = Infinity;
     for (const c of candidates) {
