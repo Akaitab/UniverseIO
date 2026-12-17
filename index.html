@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STELLAR ATLAS</title>
+  <style>
+    :root {
+      --bg: rgba(8, 12, 22, 0.78);
+      --border: rgba(130, 175, 255, 0.24);
+      --text: #e6eefc;
+      --muted: #8ea2c8;
+      --accent: #74b4ff;
+      --accent-soft: rgba(116, 180, 255, 0.18);
+      --warn: #ffc878;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #020308;
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      user-select: none;
+    }
+
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .hud-interactive {
+      pointer-events: auto;
+    }
+
+    /* Top-left breadcrumb */
+    .crumb {
+      position: fixed;
+      top: 18px;
+      left: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+    }
+
+    .crumb-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: #f4f8ff;
+    }
+
+    .crumb-sub {
+      font-size: 11px;
+      letter-spacing: 0.16em;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    /* Top-right nav buttons */
+    .nav {
+      position: fixed;
+      top: 16px;
+      right: 18px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      padding: 7px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      background: rgba(20, 32, 58, 0.9);
+    }
+
+    .btn.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #fff;
+    }
+
+    /* Collapsible panels */
+    .panel {
+      position: fixed;
+      top: 56px;
+      right: 18px;
+      width: 300px;
+      padding: 14px 16px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      backdrop-filter: blur(12px);
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+
+    .panel.open {
+      display: flex;
+    }
+
+    .panel-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+      text-transform: uppercase;
+      border-bottom: 1px solid rgba(130, 175, 255, 0.15);
+      padding-bottom: 6px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .label {
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .seed-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .seed-input {
+      flex: 1;
+      min-width: 0;
+      background: rgba(4, 8, 16, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text);
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .seed-input:focus {
+      border-color: var(--accent);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+    }
+
+    .kv span:first-child {
+      color: var(--muted);
+    }
+
+    .kv span:last-child {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text);
+      text-align: right;
+    }
+
+    /* Bottom bar */
+    .bottom-left {
+      position: fixed;
+      bottom: 18px;
+      left: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .mode-chip {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+    }
+
+    .coords {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+    }
+
+    .bottom-center {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .scale-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .speed-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      backdrop-filter: blur(8px);
+    }
+
+    .speed-readout {
+      min-width: 145px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: #f4f8ff;
+      text-align: right;
+    }
+
+    .speed-row input[type="range"] {
+      width: 150px;
+    }
+
+    /* Crosshair */
+    .crosshair {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 18px;
+      height: 18px;
+      transform: translate(-50%, -50%);
+      display: none;
+    }
+
+    .crosshair::before,
+    .crosshair::after {
+      content: "";
+      position: absolute;
+      background: rgba(210, 232, 255, 0.72);
+    }
+
+    .crosshair::before {
+      top: 50%;
+      left: 0;
+      width: 100%;
+      height: 1px;
+      transform: translateY(-50%);
+    }
+
+    .crosshair::after {
+      left: 50%;
+      top: 0;
+      width: 1px;
+      height: 100%;
+      transform: translateX(-50%);
+    }
+
+    /* Hover tooltip */
+    .tooltip {
+      position: fixed;
+      top: calc(50% + 24px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 12px;
+      text-align: center;
+      display: none;
+      backdrop-filter: blur(8px);
+    }
+
+    .tooltip-name {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: #fff;
+    }
+
+    .tooltip-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+      letter-spacing: 0.08em;
+      margin-top: 2px;
+    }
+
+    /* Nearest POI indicator */
+    .poi-arrow {
+      position: fixed;
+      width: 0;
+      height: 0;
+      border-left: 6px solid transparent;
+      border-right: 6px solid transparent;
+      border-bottom: 10px solid var(--warn);
+      display: none;
+      filter: drop-shadow(0 0 6px rgba(255, 200, 120, 0.6));
+    }
+
+    .poi-label {
+      position: fixed;
+      transform: translate(-50%, -50%);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--warn);
+      white-space: nowrap;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+      display: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div class="hud">
+    <div class="crumb">
+      <div id="crumbTitle" class="crumb-title">SOLAR SYSTEM</div>
+      <div id="crumbSub" class="crumb-sub">LOADING</div>
+    </div>
+
+    <div class="nav hud-interactive">
+      <button id="btnSettings" class="btn" type="button">SETTINGS</button>
+      <button id="btnControls" class="btn" type="button">CONTROLS</button>
+      <button id="btnInfo" class="btn" type="button">INFO</button>
+    </div>
+
+    <!-- Settings panel -->
+    <div id="panelSettings" class="panel hud-interactive">
+      <div class="panel-title">Settings</div>
+      <div class="field">
+        <span class="label">Universe Seed</span>
+        <div class="seed-row">
+          <input id="seedInput" class="seed-input" type="text" spellcheck="false" autocomplete="off" />
+          <button id="btnEngage" class="btn" type="button">ENGAGE</button>
+          <button id="btnRandom" class="btn" type="button">RAND</button>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-row">
+          <span class="label">Look Sensitivity</span>
+          <span id="sensReadout" class="label">1.00x</span>
+        </div>
+        <input id="sensSlider" type="range" min="0.2" max="3.0" step="0.05" value="1.0" />
+      </div>
+      <div class="field-row">
+        <button id="btnAutoSlow" class="btn active" type="button">AUTO-SLOW: ON</button>
+        <button id="btnFullscreen" class="btn" type="button">FULLSCREEN (F11)</button>
+      </div>
+    </div>
+
+    <!-- Controls panel -->
+    <div id="panelControls" class="panel hud-interactive">
+      <div class="panel-title">Controls</div>
+      <div class="kv-list">
+        <div class="kv"><span>Move</span><span>WASD</span></div>
+        <div class="kv"><span>Up / Down</span><span>Space / Ctrl</span></div>
+        <div class="kv"><span>Roll</span><span>Q / E</span></div>
+        <div class="kv"><span>Boost</span><span>Shift</span></div>
+        <div class="kv"><span>Speed</span><span>Mouse Wheel</span></div>
+        <div class="kv"><span>Look Lock</span><span>Tab / M / Click</span></div>
+        <div class="kv"><span>Free Look</span><span>Right-Drag</span></div>
+        <div class="kv"><span>Focus Target</span><span>Left-Click</span></div>
+        <div class="kv"><span>Scale Modes</span><span>1 / 2 / 3 / 4</span></div>
+        <div class="kv"><span>Auto-Slow</span><span>V</span></div>
+        <div class="kv"><span>Home</span><span>H</span></div>
+        <div class="kv"><span>Fullscreen</span><span>F11</span></div>
+        <div class="kv"><span>Cancel / Unlock</span><span>Esc</span></div>
+      </div>
+    </div>
+
+    <!-- Info panel -->
+    <div id="panelInfo" class="panel hud-interactive">
+      <div class="panel-title">Telemetry</div>
+      <div class="kv-list">
+        <div class="kv"><span>Sector</span><span id="infoSector">-</span></div>
+        <div class="kv"><span>Nearest Core</span><span id="infoCore">-</span></div>
+        <div class="kv"><span>Systems</span><span id="infoSystems">-</span></div>
+        <div class="kv"><span>Origin Shifts</span><span id="infoShifts">0</span></div>
+        <div class="kv"><span>Local Offset</span><span id="infoOffset">0 km</span></div>
+      </div>
+    </div>
+
+    <div class="bottom-left">
+      <div id="modeChip" class="mode-chip">MODE 1 · SOLAR</div>
+      <div id="coordsText" class="coords">XYZ 0.0, 0.0, 0.0 ly · SEC 0,0,0</div>
+    </div>
+
+    <div class="bottom-center hud-interactive">
+      <div class="scale-row">
+        <button class="btn active" data-mode="1" type="button">1 · SOLAR</button>
+        <button class="btn" data-mode="2" type="button">2 · LOCAL</button>
+        <button class="btn" data-mode="3" type="button">3 · GALAXY</button>
+        <button class="btn" data-mode="4" type="button">4 · UNIVERSE</button>
+      </div>
+      <div class="speed-row">
+        <span id="speedReadout" class="speed-readout">1.0 c · AUTO</span>
+        <input id="speedSlider" type="range" min="0" max="1" step="0.0001" value="0.5" />
+      </div>
+    </div>
+
+    <div id="crosshair" class="crosshair"></div>
+
+    <div id="tooltip" class="tooltip">
+      <div id="tooltipName" class="tooltip-name"></div>
+      <div id="tooltipSub" class="tooltip-sub"></div>
+    </div>
+
+    <div id="poiArrow" class="poi-arrow"></div>
+    <div id="poiLabel" class="poi-label"></div>
+  </div>
+
+  <script type="module">
+    import { UniverseSandbox } from "./main.js";
+
+    const byId = (id) => document.getElementById(id);
+    const canvas = byId("viewport");
+    const hudEls = {
+      panelSettings: byId("panelSettings"),
+      panelControls: byId("panelControls"),
+      panelInfo: byId("panelInfo"),
+      btnSettings: byId("btnSettings"),
+      btnControls: byId("btnControls"),
+      btnInfo: byId("btnInfo"),
+      seedInput: byId("seedInput"),
+      btnEngage: byId("btnEngage"),
+      btnRandom: byId("btnRandom"),
+      sensSlider: byId("sensSlider"),
+      sensReadout: byId("sensReadout"),
+      speedSlider: byId("speedSlider"),
+      btnAutoSlow: byId("btnAutoSlow"),
+      btnFullscreen: byId("btnFullscreen"),
+      scaleButtons: Array.from(document.querySelectorAll("[data-mode]")),
+      crumbTitle: byId("crumbTitle"),
+      crumbSub: byId("crumbSub"),
+      speedReadout: byId("speedReadout"),
+      crosshair: byId("crosshair"),
+      modeChip: byId("modeChip"),
+      coordsText: byId("coordsText"),
+      infoSector: byId("infoSector"),
+      infoCore: byId("infoCore"),
+      infoSystems: byId("infoSystems"),
+      infoShifts: byId("infoShifts"),
+      infoOffset: byId("infoOffset"),
+      tooltip: byId("tooltip"),
+      tooltipName: byId("tooltipName"),
+      tooltipSub: byId("tooltipSub"),
+      poiArrow: byId("poiArrow"),
+      poiLabel: byId("poiLabel"),
+    };
+
+    window.stellarAtlas = new UniverseSandbox(canvas, hudEls);
+  </script>
+</body>
+</html>

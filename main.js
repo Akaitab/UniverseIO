@@ -1,0 +1,1696 @@
+/**
+ * main.js — 1-to-1 ES6 port of main.py
+ *
+ * STELLAR ATLAS - seeded, streaming 3D universe sandbox for Three.js.
+ */
+
+import * as THREE from "three";
+import * as gen from "./generator.js";
+import * as solar from "./solar_system.js";
+import { CameraRig, LOG_SPEED_MAX, formatDistance, formatSpeed } from "./camera_rig.js";
+
+// ---------------------------------------------------------------------------
+// Tuning constants (1-to-1 from main.py)
+// ---------------------------------------------------------------------------
+export const HOME_OFFSET_KM = [-0.55e6, 0.22e6, 0.42e6];
+export const HOME_FAR_KM = 1.0e10;
+export const CORE_ANGULAR_FACTOR = 0.022;
+export const CORE_PHYSICAL_CAP = 0.07;
+export const CORE_CLOSE_FACTOR = 0.18;
+export const CORE_APPROACH_FACTOR = 0.085;
+export const GALAXY_VISTA_FACTOR = 3.2;
+export const LOCAL_DETAIL_RADIUS_KM = 0.05 * gen.KM_PER_LY;
+export const SYSTEM_TARGET_OFFSET_AU = 0.45;
+export const STREAM_INTERVAL = 0.08;
+export const STREAM_ADD_GALAXIES = 6;
+export const STREAM_ADD_SYSTEMS = 28;
+
+export const SCALE_MODE_NAMES = { 1: "PLANET", 2: "SOLAR SYSTEM", 3: "GALAXY", 4: "UNIVERSE" };
+export const SCALE_MODE_NOTES = {
+  1: "Interplanetary flight",
+  2: "Nearby star systems",
+  3: "Galactic crossing",
+  4: "Cosmic sectors",
+};
+export const SCALE_LOG_SPEED = { 1: 6.2, 2: 12.6, 3: 15.2, 4: 16.6 };
+export const UNIVERSE_RADIUS_CELLS = 7;
+export const UNIVERSE_BIN = 8;
+
+const DEG2RAD = Math.PI / 180.0;
+const TAU = Math.PI * 2.0;
+
+function vDist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+function vNorm(v) { return Math.hypot(v[0], v[1], v[2]); }
+function vDot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function vSub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function vAdd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function vScale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function vCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// GLSL shaders (1-to-1 from main.py)
+// ---------------------------------------------------------------------------
+const POINT_VERTEX = `
+  uniform float uTime;
+  uniform float uPointScale;
+  uniform float uBrightness;
+  uniform float uTwinkleStrength;
+  attribute vec4 aColor;
+  attribute float aSize;
+  attribute float aPhase;
+  varying vec4 vColor;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    // Keep particles immune to near/far clipping at every cosmic scale.
+    gl_Position.z = 0.0;
+    gl_PointSize = clamp(aSize * uPointScale, 1.0, 64.0);
+    float w1 = sin(uTime * (1.3 + aPhase * 3.4) + aPhase * 47.0);
+    float w2 = sin(uTime * (3.1 + aPhase * 5.2) + aPhase * 113.0);
+    float twinkle = 1.0 - uTwinkleStrength * 0.5 + uTwinkleStrength * 0.5 * (0.65 * w1 + 0.35 * w2);
+    float sparkle = 1.0 + uTwinkleStrength * 0.28 * pow(max(0.0, w1 * w2), 3.0);
+    vColor = vec4(aColor.rgb * uBrightness * sparkle, aColor.a * clamp(twinkle, 0.15, 1.35));
+  }
+`;
+
+const POINT_FRAGMENT = `
+  varying vec4 vColor;
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    float soft = exp(-r2 * 3.4) * (1.0 - r2);
+    gl_FragColor = vec4(vColor.rgb * vColor.a * soft, 1.0);
+  }
+`;
+
+const STAR_SPIKE_VERTEX = `
+  uniform float uTime;
+  uniform float uBrightness;
+  attribute vec4 aColor;
+  attribute float aSize;
+  attribute float aPhase;
+  varying vec4 vColor;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position.z = 0.0;
+    float pulse = 0.86 + 0.14 * sin(uTime * (1.8 + aPhase * 3.0) + aPhase * 71.0);
+    gl_PointSize = clamp(aSize * (0.94 + 0.12 * pulse), 4.0, 64.0);
+    vColor = vec4(aColor.rgb * uBrightness, aColor.a * pulse);
+  }
+`;
+
+const STAR_SPIKE_FRAGMENT = `
+  varying vec4 vColor;
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+    float core = exp(-r * r * 36.0);
+    float halo = exp(-r * 4.5) * 0.42;
+    float sx = exp(-abs(p.y) * 26.0) * exp(-abs(p.x) * 3.0) * 0.82;
+    float sy = exp(-abs(p.x) * 26.0) * exp(-abs(p.y) * 3.0) * 0.82;
+    float m = (core + halo + sx + sy) * (1.0 - smoothstep(0.82, 1.0, r));
+    vec3 col = mix(vColor.rgb, vec3(1.0, 0.99, 0.98), clamp(core * 0.85, 0.0, 1.0));
+    gl_FragColor = vec4(col * vColor.a * m, 1.0);
+  }
+`;
+
+const SKY_DOME_VERTEX = `
+  varying vec3 vDir;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position.z = 0.0;
+    vDir = normalize(position);
+  }
+`;
+
+const SKY_DOME_FRAGMENT = `
+  varying vec3 vDir;
+  float s_hash(vec3 p) {
+    p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
+  float s_noise(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(mix(s_hash(i + vec3(0,0,0)), s_hash(i + vec3(1,0,0)), f.x),
+          mix(s_hash(i + vec3(0,1,0)), s_hash(i + vec3(1,1,0)), f.x), f.y),
+      mix(mix(s_hash(i + vec3(0,0,1)), s_hash(i + vec3(1,0,1)), f.x),
+          mix(s_hash(i + vec3(0,1,1)), s_hash(i + vec3(1,1,1)), f.x), f.y),
+      f.z);
+  }
+  float s_fbm(vec3 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * s_noise(p);
+      p = p * 2.08 + vec3(1.7, 3.2, 2.1);
+      a *= 0.5;
+    }
+    return v;
+  }
+  void main() {
+    vec3 d = normalize(vDir);
+    float w = s_fbm(d * 2.2);
+    float c1 = s_fbm(d * 2.8 + vec3(w * 0.9, -w * 0.6, w * 0.5));
+    float c2 = s_fbm(d * 5.6 + vec3(-w * 0.5, w * 0.8, 1.3));
+    float dust = s_fbm(d * 4.2 + vec3(2.4, -1.7, w));
+
+    vec3 bg = vec3(0.006, 0.011, 0.026);
+    float blue_mask = smoothstep(0.46, 0.84, c1 * 0.72 + c2 * 0.28);
+    vec3 blue_col = mix(vec3(0.020, 0.062, 0.165), vec3(0.065, 0.165, 0.300), smoothstep(0.45, 0.85, c2));
+    vec3 col = bg + blue_col * blue_mask;
+
+    // Sparse dark-purple nebula patches (less abundant than the blue).
+    float p_noise = s_fbm(d * 3.1 + vec3(-2.6, 1.9, -w * 0.75));
+    float purple_mask = smoothstep(0.58, 0.88, p_noise * 0.75 + c2 * 0.25) * (0.35 + 0.65 * (1.0 - blue_mask * 0.7));
+    vec3 purple_col = mix(vec3(0.036, 0.014, 0.072), vec3(0.095, 0.036, 0.165), smoothstep(0.48, 0.86, c2));
+    col += purple_col * purple_mask * 0.90;
+
+    float dust_mask = smoothstep(0.50, 0.82, dust) * (0.45 + 0.55 * (1.0 - blue_mask));
+    vec3 dust_col = mix(vec3(0.042, 0.020, 0.012), vec3(0.115, 0.056, 0.028), smoothstep(0.42, 0.82, c2));
+    col = mix(col, col + dust_col, dust_mask * 0.68);
+
+    float dark = smoothstep(0.42, 0.22, c1);
+    col *= (1.0 - 0.55 * dark);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+const CORE_DISK_3D_VERTEX = `
+  varying vec2 vUv;
+  varying vec3 vLocal;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vUv = uv;
+    vLocal = position;
+  }
+`;
+
+const CORE_DISK_3D_FRAGMENT = `
+  uniform float uTime;
+  uniform vec3 uInnerColor;
+  uniform vec3 uMidColor;
+  uniform vec3 uOuterColor;
+  uniform float uIntensity;
+  varying vec2 vUv;
+  varying vec3 vLocal;
+  float d_hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float d_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(d_hash(i), d_hash(i + vec2(1.0, 0.0)), f.x),
+               mix(d_hash(i + vec2(0.0, 1.0)), d_hash(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
+  float d_fbm(vec2 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * d_noise(p);
+      p = p * 2.05 + vec2(2.7, 1.9);
+      a *= 0.5;
+    }
+    return v;
+  }
+  void main() {
+    float radial = clamp(vUv.x, 0.0, 1.0);
+    float ang = atan(vLocal.z, vLocal.x);
+    float shear = 1.4 / (radial + 0.35);
+    float streaks = d_fbm(vec2(ang * 2.4 + uTime * 0.22 * shear, radial * 8.0)) * 0.65
+                  + d_fbm(vec2(ang * 5.0 - uTime * 0.30, radial * 15.0)) * 0.35;
+    float inner_fade = smoothstep(0.0, 0.14, radial);
+    float outer_fade = 1.0 - smoothstep(0.55, 1.0, radial);
+    float hot = exp(-radial * 3.2);
+    float lanes = 0.45 + 0.78 * smoothstep(0.22, 0.85, streaks);
+    float beam = 0.76 + 0.34 * cos(ang + 0.8);
+    vec3 col = mix(uOuterColor, uMidColor, smoothstep(0.95, 0.32, radial));
+    col = mix(col, uInnerColor, clamp(hot * 1.35, 0.0, 1.0));
+    col = mix(col, vec3(1.0, 0.98, 0.92), clamp(hot * 0.45, 0.0, 1.0));
+    float alpha = inner_fade * outer_fade * lanes * beam * uIntensity;
+    gl_FragColor = vec4(col * alpha, 1.0);
+  }
+`;
+
+const CORE_RING_HALO_VERTEX = `
+  varying vec2 vUv;
+  void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vUv = uv;
+  }
+`;
+
+const CORE_RING_HALO_FRAGMENT = `
+  uniform vec3 uInnerColor;
+  uniform vec3 uMidColor;
+  varying vec2 vUv;
+  void main() {
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+    float d1 = (r - 0.305) / 0.022;
+    float photon = exp(-d1 * d1) * 1.15;
+    float d2 = (r - 0.34) / 0.11;
+    float bloom = exp(-d2 * d2) * 0.32;
+    float soft_outer = exp(-max(r - 0.28, 0.0) * 4.8) * 0.18;
+    vec3 col = mix(uMidColor, uInnerColor, clamp(photon * 0.9, 0.0, 1.0));
+    col = mix(col, vec3(1.0, 0.98, 0.94), clamp(photon * 0.45, 0.0, 1.0));
+    float fade = 1.0 - smoothstep(0.78, 1.0, r);
+    gl_FragColor = vec4(col * (photon + bloom + soft_outer) * fade, 1.0);
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// Point clouds & meshes
+// ---------------------------------------------------------------------------
+function makePointEntity(positions, colors, sizes, phases, {
+  brightness = 1.0, pointScale = 1.0, twinkleStrength = 0.16, renderOrder = 10, isSpike = false,
+} = {}) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("aColor", new THREE.BufferAttribute(colors, 4));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: isSpike
+      ? { uTime: { value: 0.0 }, uBrightness: { value: brightness } }
+      : {
+          uTime: { value: 0.0 },
+          uBrightness: { value: brightness },
+          uPointScale: { value: pointScale },
+          uTwinkleStrength: { value: twinkleStrength },
+        },
+    vertexShader: isSpike ? STAR_SPIKE_VERTEX : POINT_VERTEX,
+    fragmentShader: isSpike ? STAR_SPIKE_FRAGMENT : POINT_FRAGMENT,
+  });
+
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = renderOrder;
+  return pts;
+}
+
+function makeRingLineGeometry(radiusKm, inclinationRad, color) {
+  const segments = 128;
+  const sinI = Math.sin(inclinationRad), cosI = Math.cos(inclinationRad);
+  const pts = [];
+  for (let i = 0; i <= segments; i++) {
+    const a = (TAU * i) / segments;
+    const x = radiusKm * Math.cos(a);
+    const z = radiusKm * Math.sin(a);
+    pts.push([x, -z * sinI, z * cosI]);
+  }
+  const positions = new Float32Array(segments * 2 * 3);
+  const colors = new Float32Array(segments * 2 * 4);
+  for (let i = 0; i < segments; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const base = i * 2;
+    positions[base * 3] = a[0]; positions[base * 3 + 1] = a[1]; positions[base * 3 + 2] = a[2];
+    positions[(base + 1) * 3] = b[0]; positions[(base + 1) * 3 + 1] = b[1]; positions[(base + 1) * 3 + 2] = b[2];
+    for (let k = 0; k < 2; k++) {
+      colors[(base + k) * 4] = color[0];
+      colors[(base + k) * 4 + 1] = color[1];
+      colors[(base + k) * 4 + 2] = color[2];
+      colors[(base + k) * 4 + 3] = 0.20;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 4));
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// CoreView: 3D Supermassive Black Hole
+// ---------------------------------------------------------------------------
+class CoreView {
+  constructor(scene, camera, galaxy) {
+    this.scene = scene;
+    this.camera = camera;
+    this.galaxy = galaxy;
+    this.currentRadius = 1.0;
+
+    this.root = new THREE.Group();
+    this.diskPivot = new THREE.Group();
+    this.diskPivot.rotation.z = galaxy.coreTilt;
+    this.diskPivot.rotation.x = 22.0 * DEG2RAD;
+    this.root.add(this.diskPivot);
+
+    this.horizon = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 36, 24),
+      new THREE.MeshBasicMaterial({ color: 0x000000 })
+    );
+    this.horizon.frustumCulled = false;
+    this.horizon.renderOrder = 20;
+    this.root.add(this.horizon);
+
+    this.diskMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0.0 },
+        uInnerColor: { value: new THREE.Vector3(...galaxy.coreInner) },
+        uMidColor: { value: new THREE.Vector3(...galaxy.coreMid) },
+        uOuterColor: { value: new THREE.Vector3(...galaxy.coreOuter) },
+        uIntensity: { value: 1.35 },
+      },
+      vertexShader: CORE_DISK_3D_VERTEX,
+      fragmentShader: CORE_DISK_3D_FRAGMENT,
+    });
+    this.disk = new THREE.Mesh(solar.makeRingGeometry(1.18, 4.15, 160), this.diskMat);
+    this.disk.frustumCulled = false;
+    this.disk.renderOrder = 22;
+    this.diskPivot.add(this.disk);
+
+    this.glowMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uInnerColor: { value: new THREE.Vector3(...galaxy.coreInner) },
+        uMidColor: { value: new THREE.Vector3(...galaxy.coreMid) },
+      },
+      vertexShader: CORE_RING_HALO_VERTEX,
+      fragmentShader: CORE_RING_HALO_FRAGMENT,
+    });
+    this.glow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.glowMat);
+    this.glow.frustumCulled = false;
+    this.glow.renderOrder = 21;
+
+    this.scene.add(this.root);
+    this.scene.add(this.glow);
+  }
+
+  displayRadius(distanceKm) {
+    const R = this.galaxy.radiusKm;
+    const rNav = Math.min(CORE_PHYSICAL_CAP * R, CORE_ANGULAR_FACTOR * Math.max(distanceKm, 1.0));
+    const closeT = Math.max(0.0, 1.0 - distanceKm / (CORE_CLOSE_FACTOR * R));
+    const rClose = CORE_PHYSICAL_CAP * R * (closeT ** 1.5);
+    return Math.max(rNav, rClose, R * 1.0e-5);
+  }
+
+  update(originAbs, cameraAbs, simTime) {
+    const toCenter = vSub(this.galaxy.centerKm, cameraAbs);
+    const distance = Math.max(1.0, vNorm(toCenter));
+    const radius = this.displayRadius(distance);
+    this.currentRadius = radius;
+
+    const maxRenderD = Math.min(this.camera.far * 0.25, 2.0e8);
+    const minRenderD = Math.max(this.camera.near * 12.0, 500.0);
+    const renderD = Math.min(Math.max(distance, minRenderD), Math.max(maxRenderD, minRenderD));
+    const scaleF = renderD / distance;
+    const camLocal = vSub(cameraAbs, originAbs);
+    const rx = camLocal[0] + (toCenter[0] / distance) * renderD;
+    const ry = camLocal[1] + (toCenter[1] / distance) * renderD;
+    const rz = camLocal[2] + (toCenter[2] / distance) * renderD;
+
+    const horizonR = radius * scaleF * 0.28;
+    const haloR = horizonR / 0.28;
+    this.root.position.set(rx, ry, rz);
+    this.horizon.scale.setScalar(horizonR);
+    this.disk.scale.setScalar(horizonR);
+    this.diskMat.uniforms.uTime.value = simTime;
+    this.glow.position.set(rx, ry, rz);
+    this.glow.scale.set(haloR, haloR, 1.0);
+    this.glow.lookAt(this.camera.position);
+  }
+
+  destroy() {
+    this.scene.remove(this.root);
+    this.scene.remove(this.glow);
+    this.horizon.geometry.dispose();
+    this.horizon.material.dispose();
+    this.disk.geometry.dispose();
+    this.diskMat.dispose();
+    this.glow.geometry.dispose();
+    this.glowMat.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GalaxyView, UniverseLayer, SkyLayer, LocalSystemView, SystemView
+// ---------------------------------------------------------------------------
+class GalaxyView {
+  constructor(scene, camera, galaxy) {
+    this.scene = scene;
+    this.galaxy = galaxy;
+    const data = gen.generateGalaxyParticles(galaxy);
+    this.points = makePointEntity(data.positions, data.colors, data.sizes, data.phases, {
+      brightness: 2.8, pointScale: 1.5, renderOrder: 10,
+    });
+    this.scene.add(this.points);
+    this.brightness = 0.0;
+    this.core = new CoreView(scene, camera, galaxy);
+  }
+
+  update(originAbs, cameraAbs, simTime, visible = true, forceCloud = false) {
+    const g = this.galaxy;
+    const dist = vDist(g.centerKm, cameraAbs);
+    let fade = Math.min(1.0, Math.max(0.0, (dist / g.radiusKm - 0.50) / 0.32));
+    if (forceCloud) fade = Math.max(fade, 1.0);
+    if (!visible) fade = 0.0;
+    this.brightness = fade;
+    this.points.position.set(g.centerKm[0] - originAbs[0], g.centerKm[1] - originAbs[1], g.centerKm[2] - originAbs[2]);
+    this.points.visible = fade > 0.002;
+    this.points.material.uniforms.uBrightness.value = 2.8 * Math.max(1.0e-4, fade);
+    this.points.material.uniforms.uTime.value = simTime;
+    this.core.update(originAbs, cameraAbs, simTime);
+    this.core.root.visible = visible;
+    this.core.glow.visible = visible;
+  }
+
+  destroy() {
+    this.scene.remove(this.points);
+    this.points.geometry.dispose();
+    this.points.material.dispose();
+    this.core.destroy();
+  }
+}
+
+class UniverseLayer {
+  constructor(scene, field) {
+    this.scene = scene;
+    this.field = field;
+    this.cellKey = null;
+    this.anchorKm = [0, 0, 0];
+    this.entity = null;
+    this.galaxies = [];
+  }
+
+  ensure(cameraAbs) {
+    const cell = this.field.hash.coords(cameraAbs);
+    const ck = `${cell[0]},${cell[1]},${cell[2]}`;
+    if (this.entity && ck === this.cellKey) return;
+    this.clear();
+    this.cellKey = ck;
+    this.anchorKm = gen.sectorCenterKm(cell, gen.GALAXY_SECTOR_SIZE_KM);
+    const palette = { spiral: [0.60, 0.78, 1.0], elliptical: [1.0, 0.85, 0.62], irregular: [0.60, 0.96, 0.90] };
+    const rng = gen.makeRng(this.field.seed, "universe-layer");
+    const list = [];
+    for (const sector of gen.neighborSectors(cell, UNIVERSE_RADIUS_CELLS)) {
+      const g = this.field.galaxyForSector(sector);
+      if (g) list.push(g);
+    }
+    this.galaxies = list;
+    if (list.length === 0) return;
+
+    const positions = new Float32Array(list.length * 3);
+    const colors = new Float32Array(list.length * 4);
+    const sizes = new Float32Array(list.length);
+    const phases = new Float32Array(list.length);
+    list.forEach((g, i) => {
+      positions[i * 3] = g.centerKm[0] - this.anchorKm[0];
+      positions[i * 3 + 1] = g.centerKm[1] - this.anchorKm[1];
+      positions[i * 3 + 2] = g.centerKm[2] - this.anchorKm[2];
+      const base = palette[g.kind] || palette.spiral;
+      const jit = rng.uniform(0.82, 1.12);
+      colors[i * 4] = base[0] * jit;
+      colors[i * 4 + 1] = base[1] * jit;
+      colors[i * 4 + 2] = base[2] * jit;
+      colors[i * 4 + 3] = rng.uniform(0.55, 1.0);
+      sizes[i] = 4.0 + 9.0 * Math.min(1.0, g.radiusLy / 45_000.0);
+      phases[i] = rng.random();
+    });
+    this.entity = makePointEntity(positions, colors, sizes, phases, {
+      brightness: 1.7, pointScale: 1.0, renderOrder: UNIVERSE_BIN,
+    });
+    this.entity.visible = false;
+    this.scene.add(this.entity);
+  }
+
+  update(originAbs, simTime, visible) {
+    if (!this.entity) return;
+    this.entity.position.set(
+      this.anchorKm[0] - originAbs[0],
+      this.anchorKm[1] - originAbs[1],
+      this.anchorKm[2] - originAbs[2]
+    );
+    this.entity.visible = visible;
+    if (visible) this.entity.material.uniforms.uTime.value = simTime;
+  }
+
+  clear() {
+    if (this.entity) {
+      this.scene.remove(this.entity);
+      this.entity.geometry.dispose();
+      this.entity.material.dispose();
+      this.entity = null;
+    }
+    this.cellKey = null;
+    this.galaxies = [];
+  }
+
+  destroy() {
+    this.clear();
+  }
+}
+
+class SkyLayer {
+  constructor(scene, seed, homeGalaxy) {
+    this.scene = scene;
+    this.seed = seed;
+    this.radiusKm = 1.5e6;
+
+    this.dome = new THREE.Mesh(
+      new THREE.SphereGeometry(this.radiusKm * 1.08, 48, 32),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthTest: false,
+        depthWrite: false,
+        vertexShader: SKY_DOME_VERTEX,
+        fragmentShader: SKY_DOME_FRAGMENT,
+      })
+    );
+    this.dome.frustumCulled = false;
+    this.dome.renderOrder = -10;
+    this.scene.add(this.dome);
+
+    const neb = gen.generateSkyNebula(seed);
+    const nebPos = new Float32Array(neb.directions.length);
+    for (let i = 0; i < nebPos.length; i++) nebPos[i] = neb.directions[i] * this.radiusKm * 1.02;
+    this.nebula = makePointEntity(nebPos, neb.colors, neb.sizes, neb.phases, {
+      brightness: 0.38, twinkleStrength: 0.04, renderOrder: -2,
+    });
+    this.scene.add(this.nebula);
+
+    const stars = gen.generateSkyStars(seed);
+    const starPos = new Float32Array(stars.directions.length);
+    for (let i = 0; i < starPos.length; i++) starPos[i] = stars.directions[i] * this.radiusKm;
+    this.stars = makePointEntity(starPos, stars.colors, stars.sizes, stars.phases, {
+      brightness: 1.32, twinkleStrength: 0.68, renderOrder: 0,
+    });
+    this.scene.add(this.stars);
+
+    const spikes = gen.generateSkyHeroSpikes(seed);
+    const spPos = new Float32Array(spikes.directions.length);
+    for (let i = 0; i < spPos.length; i++) spPos[i] = spikes.directions[i] * this.radiusKm * 0.99;
+    this.heroSpikes = makePointEntity(spPos, spikes.colors, spikes.sizes, spikes.phases, {
+      brightness: 1.25, renderOrder: 2, isSpike: true,
+    });
+    this.scene.add(this.heroSpikes);
+
+    this._bands = new Map();
+    this._bandOrder = [];
+    this.bandKey = null;
+    this.ensureBand(homeGalaxy);
+  }
+
+  ensureBand(galaxy) {
+    const key = galaxy.key;
+    if (key === this.bandKey) return;
+    this.bandKey = key;
+    for (const ent of this._bands.values()) ent.visible = false;
+    if (!this._bands.has(key)) {
+      const data = gen.generateSkyBand(this.seed, galaxy);
+      const pos = new Float32Array(data.directions.length);
+      for (let i = 0; i < pos.length; i++) pos[i] = data.directions[i] * this.radiusKm * 1.01;
+      const ent = makePointEntity(pos, data.colors, data.sizes, data.phases, {
+        brightness: 1.0, renderOrder: 1,
+      });
+      this.scene.add(ent);
+      this._bands.set(key, ent);
+      this._bandOrder.push(key);
+      if (this._bandOrder.length > 10) {
+        const oldKey = this._bandOrder.shift();
+        const old = this._bands.get(oldKey);
+        this._bands.delete(oldKey);
+        if (old) {
+          this.scene.remove(old);
+          old.geometry.dispose();
+          old.material.dispose();
+        }
+      }
+    }
+    this._bands.get(key).visible = true;
+  }
+
+  hideBand() {
+    this.bandKey = null;
+    for (const ent of this._bands.values()) ent.visible = false;
+  }
+
+  update(cameraLocal, simTime) {
+    const [x, y, z] = cameraLocal;
+    this.dome.position.set(x, y, z);
+    this.nebula.position.set(x, y, z);
+    this.nebula.material.uniforms.uTime.value = simTime;
+    this.stars.position.set(x, y, z);
+    this.stars.material.uniforms.uTime.value = simTime;
+    this.heroSpikes.position.set(x, y, z);
+    this.heroSpikes.material.uniforms.uTime.value = simTime;
+    for (const ent of this._bands.values()) {
+      ent.position.set(x, y, z);
+      ent.material.uniforms.uTime.value = simTime;
+    }
+  }
+
+  destroy() {
+    this.scene.remove(this.dome); this.dome.geometry.dispose(); this.dome.material.dispose();
+    this.scene.remove(this.nebula); this.nebula.geometry.dispose(); this.nebula.material.dispose();
+    this.scene.remove(this.stars); this.stars.geometry.dispose(); this.stars.material.dispose();
+    this.scene.remove(this.heroSpikes); this.heroSpikes.geometry.dispose(); this.heroSpikes.material.dispose();
+    for (const ent of this._bands.values()) {
+      this.scene.remove(ent); ent.geometry.dispose(); ent.material.dispose();
+    }
+    this._bands.clear();
+  }
+}
+
+class LocalSystemView {
+  constructor(scene, camera, system) {
+    this.scene = scene;
+    this.camera = camera;
+    this.system = system;
+    this.planets = gen.proceduralPlanets(system);
+    this.starRadiusKm = system.starRadiusKm;
+
+    this.starAnchor = new THREE.Group();
+    this.starSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 32, 24),
+      new THREE.MeshBasicMaterial({ map: solar.tex("sun"), color: new THREE.Color(...system.starColor) })
+    );
+    this.starSphere.scale.setScalar(system.starRadiusKm);
+    this.starAnchor.add(this.starSphere);
+    this.scene.add(this.starAnchor);
+
+    this.orbitRoot = new THREE.Group();
+    this.scene.add(this.orbitRoot);
+
+    this.bodies = [];
+    for (const rec of this.planets) {
+      const aKm = rec.semiMajorAu * gen.KM_PER_AU;
+      const orbit = new THREE.LineSegments(
+        makeRingLineGeometry(aKm, rec.inclination, rec.tint),
+        solar.makeLineMaterial()
+      );
+      orbit.frustumCulled = false;
+      this.orbitRoot.add(orbit);
+
+      const anchor = new THREE.Group();
+      const tilt = new THREE.Group();
+      tilt.rotation.z = rec.axialTiltDeg * DEG2RAD;
+      anchor.add(tilt);
+      const sphere = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 32, 24),
+        solar.makeSurfaceMaterial(solar.tex(rec.texture), rec.tint, 0.14)
+      );
+      sphere.scale.setScalar(rec.displayRadiusKm);
+      sphere.frustumCulled = false;
+      tilt.add(sphere);
+
+      let ring = null;
+      if (rec.hasRing) {
+        ring = new THREE.Mesh(
+          solar.makeRingGeometry(1.35, 2.35, 128),
+          new THREE.MeshBasicMaterial({
+            map: solar.tex("saturn_ring"),
+            color: new THREE.Color(0.95, 0.90, 0.82),
+            transparent: true,
+            opacity: 0.90,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        ring.scale.setScalar(rec.displayRadiusKm);
+        tilt.add(ring);
+      }
+
+      this.scene.add(anchor);
+      this.bodies.push({ record: rec, orbit, anchor, tilt, sphere, ring, aKm, absPos: [...system.positionKm] });
+    }
+  }
+
+  update(originAbs, simDays, show = true) {
+    const sys = this.system;
+    const starLocal = vSub(sys.positionKm, originAbs);
+    this.starAnchor.position.set(starLocal[0], starLocal[1], starLocal[2]);
+    this.orbitRoot.position.set(starLocal[0], starLocal[1], starLocal[2]);
+    this.starAnchor.visible = show;
+    this.orbitRoot.visible = show;
+    this.starSphere.rotation.y = ((simDays * 17.0) % 360.0) * DEG2RAD;
+
+    const camPos = this.camera.position;
+    const camAbs = [originAbs[0] + camPos.x, originAbs[1] + camPos.y, originAbs[2] + camPos.z];
+
+    for (const body of this.bodies) {
+      const rec = body.record;
+      const angle = rec.phase + (TAU * simDays) / rec.periodDays;
+      const x = body.aKm * Math.cos(angle);
+      const z = body.aKm * Math.sin(angle);
+      const sinI = Math.sin(rec.inclination), cosI = Math.cos(rec.inclination);
+      const absPos = [sys.positionKm[0] + x, sys.positionKm[1] - z * sinI, sys.positionKm[2] + z * cosI];
+      body.absPos = absPos;
+      const local = vSub(absPos, originAbs);
+      body.anchor.position.set(local[0], local[1], local[2]);
+      body.anchor.visible = show;
+      body.orbit.visible = show && vDist(absPos, camAbs) > 0.02 * gen.KM_PER_AU;
+      const spin = ((simDays * 24.0) / Math.max(Math.abs(rec.spinHours), 0.25)) * 360.0 * 0.045 * (rec.spinHours < 0 ? -1 : 1);
+      body.sphere.rotation.y = ((spin + rec.index * 41.0) % 360.0) * DEG2RAD;
+      const l = vSub(starLocal, local);
+      const ln = vNorm(l) || 1.0;
+      body.sphere.material.uniforms.uSunDir.value.set(l[0] / ln, l[1] / ln, l[2] / ln);
+      body.sphere.material.uniforms.uCameraWorldPos.value.set(camPos.x, camPos.y, camPos.z);
+    }
+  }
+
+  pickables() {
+    return this.bodies.map((b) => [b.record.index, b.record, b.absPos, b.record.displayRadiusKm]);
+  }
+
+  destroy() {
+    this.scene.remove(this.starAnchor);
+    this.scene.remove(this.orbitRoot);
+    for (const b of this.bodies) this.scene.remove(b.anchor);
+    this.bodies = [];
+  }
+}
+
+class SystemView {
+  constructor(scene, camera, system) {
+    this.scene = scene;
+    this.camera = camera;
+    this.system = system;
+    this.local = null;
+    this.starPoint = null;
+    if (!system.isSol) {
+      this.starPoint = makePointEntity(
+        new Float32Array([0, 0, 0]),
+        new Float32Array([system.starColor[0], system.starColor[1], system.starColor[2], 1.0]),
+        new Float32Array([system.pointSizePx]),
+        new Float32Array([0.37]),
+        { brightness: 1.9, renderOrder: 22 }
+      );
+      this.scene.add(this.starPoint);
+    }
+  }
+
+  update(originAbs, cameraAbs, simDays, simTime, showLocal = true, showStar = true) {
+    const sys = this.system;
+    if (this.starPoint) {
+      const local = vSub(sys.positionKm, originAbs);
+      this.starPoint.position.set(local[0], local[1], local[2]);
+      this.starPoint.material.uniforms.uTime.value = simTime;
+      this.starPoint.visible = showStar;
+    }
+    if (sys.isSol) return;
+    const dist = vDist(sys.positionKm, cameraAbs);
+    if (!this.local && dist < LOCAL_DETAIL_RADIUS_KM) {
+      this.local = new LocalSystemView(this.scene, this.camera, sys);
+    } else if (this.local && dist > LOCAL_DETAIL_RADIUS_KM * 1.35) {
+      this.local.destroy();
+      this.local = null;
+    }
+    if (this.local) this.local.update(originAbs, simDays, showLocal);
+  }
+
+  destroy() {
+    if (this.starPoint) {
+      this.scene.remove(this.starPoint);
+      this.starPoint.geometry.dispose();
+      this.starPoint.material.dispose();
+      this.starPoint = null;
+    }
+    if (this.local) {
+      this.local.destroy();
+      this.local = null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// UniverseSandbox Application (1-to-1 from main.py)
+// ---------------------------------------------------------------------------
+export class UniverseSandbox {
+  constructor(canvas, hudEls) {
+    this.canvas = canvas;
+    this.hudEls = hudEls;
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setClearColor(new THREE.Color(0.003, 0.005, 0.012), 1.0);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 2.0, HOME_FAR_KM);
+
+    this.heldKeys = {};
+    this.mouse = { vx: 0, vy: 0, x: 0, y: 0, right: false, locked: false };
+
+    this.seedLabel = gen.DEFAULT_SEED;
+    this.field = null;
+    this.sky = null;
+    this.galaxyViews = new Map();
+    this.systemViews = new Map();
+    this._systemCache = new Map();
+    this.nearbyGalaxies = [];
+    this.activeGalaxy = null;
+    this.focusGalaxy = null;
+    this.universeLayer = null;
+
+    this.scaleMode = 1;
+    this.mouseCaptured = true;
+    this.trackedTarget = null;
+    this._trackedPos = null;
+    this.hoverTarget = null;
+    this.simTime = 0.0;
+    this._streamTimer = 0.0;
+    this._activePage = null;
+    this._initializing = true;
+
+    this.solar = new solar.SolarSystem(this.scene, this.camera);
+    this.rig = new CameraRig(this.camera, {
+      heldKeys: this.heldKeys,
+      mouse: this.mouse,
+      domElement: canvas,
+    });
+
+    this._bindEvents();
+    this._initializing = false;
+    this.loadUniverse(gen.DEFAULT_SEED, true);
+
+    this._lastTime = performance.now();
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+  }
+
+  applySeed(text) {
+    this.loadUniverse(gen.normalizeSeedLabel(text), true);
+  }
+
+  randomizeSeed() {
+    const prefixes = ["ORION", "VEGA", "LYRA", "NOVA", "CYGNUS", "DRACO", "ATLAS", "AQUILA", "CORVUS", "SIRIUS"];
+    const label = `${prefixes[Math.floor(Math.random() * prefixes.length)]}-${100 + Math.floor(Math.random() * 9900)}`;
+    this.hudEls.seedInput.value = label;
+    this.applySeed(label);
+  }
+
+  _destroyViews() {
+    for (const v of this.systemViews.values()) v.destroy();
+    this.systemViews.clear();
+    this._systemCache.clear();
+    for (const v of this.galaxyViews.values()) v.destroy();
+    this.galaxyViews.clear();
+    if (this.sky) { this.sky.destroy(); this.sky = null; }
+    if (this.universeLayer) { this.universeLayer.destroy(); this.universeLayer = null; }
+    this.nearbyGalaxies = [];
+    this.activeGalaxy = null;
+    this.focusGalaxy = null;
+    this.hoverTarget = null;
+    this._clearTracking();
+  }
+
+  loadUniverse(label, resetView = false) {
+    this._initializing = true;
+    this.seedLabel = gen.normalizeSeedLabel(label);
+    this._destroyViews();
+
+    const seedInt = gen.seedToInt(this.seedLabel);
+    this.field = new gen.GalaxyField(seedInt);
+    const home = this.field.homeGalaxy();
+    this.sky = new SkyLayer(this.scene, seedInt, home);
+    this.universeLayer = new UniverseLayer(this.scene, this.field);
+
+    this.solar.simDays = 0.0;
+    this.simTime = 0.0;
+    this.solar.update([0, 0, 0], 0.0, true, true);
+
+    if (resetView) {
+      const [camAbs, lookAbs] = this.homePose();
+      this.scaleMode = 1;
+      this.focusGalaxy = null;
+      this.rig.cancelTravel();
+      this.rig.teleportImmediate(camAbs, lookAbs);
+      this.rig.setClipPlanes(1500.0, HOME_FAR_KM);
+      this.rig.setLogSpeed(SCALE_LOG_SPEED[1]);
+      this.hudEls.seedInput.value = this.seedLabel;
+    }
+
+    this._streamTimer = 0.0;
+    this._updateStreaming(true);
+    this._updateWorld(0.0);
+    this._updateClipPlanes();
+    this._initializing = false;
+  }
+
+  homePose() {
+    const earth = this.solar.bodyAbs("earth");
+    return [vAdd(earth, HOME_OFFSET_KM), [...earth]];
+  }
+
+  goHome() {
+    const [cam, look] = this.homePose();
+    this.scaleMode = 1;
+    this.focusGalaxy = null;
+    this.rig.setLogSpeed(SCALE_LOG_SPEED[1]);
+    const earth = this.solar.bodyAbs("earth");
+    this._startTracking({
+      kind: "body", key: "body:earth", name: "Earth",
+      subtitle: this.solar.bodySpec("earth").info, absPos: [...earth], ref: "earth",
+      radiusKm: this.solar.bodyRadiusKm("earth"),
+    });
+    this.rig.flyTo(cam, look, null, "Sol System");
+  }
+
+  _updateStreaming(allowAll = false) {
+    const camAbs = this.rig.positionAbs;
+    const nearby = this.field.galaxiesNear(camAbs, gen.GALAXY_NEIGHBOR_RADIUS);
+    this.nearbyGalaxies = nearby;
+    const desiredGal = new Map(nearby.map((g) => [g.key, g]));
+
+    for (const [k, v] of this.galaxyViews.entries()) {
+      if (!desiredGal.has(k)) { v.destroy(); this.galaxyViews.delete(k); }
+    }
+    let added = 0;
+    for (const [k, g] of desiredGal.entries()) {
+      if (this.galaxyViews.has(k)) continue;
+      if (!allowAll && added >= STREAM_ADD_GALAXIES) break;
+      this.galaxyViews.set(k, new GalaxyView(this.scene, this.camera, g));
+      added++;
+    }
+
+    const desiredSys = new Map();
+    const streamCells = this.scaleMode === 2 ? 3 : gen.SYSTEM_STREAM_CELLS;
+    for (const g of nearby) {
+      if (vDist(camAbs, g.centerKm) <= g.radiusKm * gen.SYSTEM_SPAWN_FACTOR) {
+        const cell = gen.systemCameraCell(g, camAbs);
+        const ck = `${cell[0]},${cell[1]},${cell[2]}|${streamCells}`;
+        let list;
+        const cached = this._systemCache.get(g.key);
+        if (cached && cached.ck === ck) list = cached.list;
+        else {
+          list = gen.systemsNear(g, camAbs, streamCells);
+          this._systemCache.set(g.key, { ck, list });
+        }
+        for (const s of list) desiredSys.set(s.key, s);
+      }
+    }
+    if (this.scaleMode === 3) {
+      const focusG = this.focusGalaxy || nearby[0] || null;
+      if (focusG) {
+        for (const lm of gen.galaxyLandmarkSystems(focusG, 56)) {
+          desiredSys.set(lm.key, lm);
+        }
+      }
+    }
+    for (const [k, v] of this.systemViews.entries()) {
+      if (!desiredSys.has(k)) { v.destroy(); this.systemViews.delete(k); }
+    }
+    added = 0;
+    for (const [k, s] of desiredSys.entries()) {
+      if (this.systemViews.has(k)) continue;
+      if (!allowAll && added >= STREAM_ADD_SYSTEMS) break;
+      this.systemViews.set(k, new SystemView(this.scene, this.camera, s));
+      added++;
+    }
+
+    let active = null;
+    for (const g of nearby) {
+      if (vDist(camAbs, g.centerKm) <= g.radiusKm * 1.38) { active = g; break; }
+    }
+    this.activeGalaxy = active;
+    if (active) this.sky.ensureBand(active);
+    else this.sky.hideBand();
+
+    if (this.scaleMode === 3 && !this.rig.isTravelling && !this.trackedTarget) {
+      this.focusGalaxy = active || nearby[0] || this.field.homeGalaxy();
+    }
+    if ((this.scaleMode === 3 || this.scaleMode === 4) && this.universeLayer) {
+      this.universeLayer.ensure(camAbs);
+    }
+  }
+
+  _updateWorld(dt) {
+    const origin = this.rig.origin;
+    const camAbs = this.rig.positionAbs;
+    const editing = this._isEditing();
+    const mode = this.scaleMode;
+
+    this.solar.update(origin, dt, editing, mode === 1 || mode === 2);
+    for (const v of this.galaxyViews.values()) {
+      v.update(origin, camAbs, this.simTime, mode === 3 || mode === 4, mode === 3);
+    }
+    const showStars = mode === 2 || mode === 3;
+    const showBodies = mode === 1 || mode === 2;
+    for (const v of this.systemViews.values()) {
+      v.update(origin, camAbs, this.solar.simDays, this.simTime, showBodies, showStars);
+    }
+    this.sky.update(this.rig.positionLocal, this.simTime);
+    if (this.universeLayer) {
+      this.universeLayer.update(origin, this.simTime, mode === 3 || mode === 4);
+    }
+  }
+
+  _updateClipPlanes() {
+    const camAbs = this.rig.positionAbs;
+    let nearest = Infinity;
+    if (this.solar.visible) {
+      for (const k of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        const [p, r] = this._solarBodyAbsRadius(k);
+        nearest = Math.min(nearest, vDist(p, camAbs) - r);
+      }
+    }
+    for (const v of this.systemViews.values()) {
+      if (!v.local) continue;
+      nearest = Math.min(nearest, vDist(v.system.positionKm, camAbs) - v.local.starRadiusKm);
+      for (const b of v.local.bodies) {
+        nearest = Math.min(nearest, vDist(b.absPos, camAbs) - b.record.displayRadiusKm);
+      }
+    }
+    if (!Number.isFinite(nearest)) nearest = 1.0e12;
+    const nearKm = Math.max(2.0, nearest * 0.0015);
+    const farKm = Math.max(HOME_FAR_KM, nearKm * 5.0e6);
+    this.rig.setClipPlanes(nearKm, farKm);
+  }
+
+  _solarBodyAbsRadius(key) {
+    if (key === "sun") return [this.solar.sunAbs, solar.SUN_RADIUS_KM];
+    if (key === "moon") return [this.solar.moonAbs, solar.MOON_RADIUS_KM];
+    return [this.solar.bodyAbs(key), this.solar.bodyRadiusKm(key)];
+  }
+
+  _currentGalaxy() {
+    if (this.scaleMode === 3 && this.focusGalaxy) return this.focusGalaxy;
+    if (this.activeGalaxy) return this.activeGalaxy;
+    if (this.nearbyGalaxies.length) return this.nearbyGalaxies[0];
+    if (this.focusGalaxy) return this.focusGalaxy;
+    return this.field ? this.field.homeGalaxy() : null;
+  }
+
+  _targetAbs(target) {
+    if (target.kind === "body") return [...this._solarBodyAbsRadius(target.ref)[0]];
+    if (target.kind === "proc_planet") {
+      const v = this.systemViews.get(target.sysKey);
+      if (v && v.local && v.local.bodies[target.index]) return [...v.local.bodies[target.index].absPos];
+      return null;
+    }
+    if (target.kind === "system") return [...target.ref.positionKm];
+    if (target.kind === "galaxy" || target.kind === "core") return [...target.ref.centerKm];
+    return [...target.absPos];
+  }
+
+  _clearTracking() {
+    this.trackedTarget = null;
+    this._trackedPos = null;
+  }
+
+  _startTracking(target) {
+    if (!["body", "proc_planet", "system", "core"].includes(target.kind)) {
+      this._clearTracking();
+      return;
+    }
+    const pos = this._targetAbs(target);
+    if (!pos) { this._clearTracking(); return; }
+    this.trackedTarget = target;
+    this._trackedPos = pos;
+  }
+
+  toggleDynamicSpeed() {
+    this.rig.dynamicSpeedEnabled = !this.rig.dynamicSpeedEnabled;
+    if (!this.rig.dynamicSpeedEnabled) {
+      this.rig.dynamicSpeedCapKmS = null;
+      this.rig.dynamicSpeedActive = false;
+    }
+  }
+
+  _updateDynamicSpeed() {
+    const rig = this.rig;
+    if (!rig.dynamicSpeedEnabled || rig.isTravelling) {
+      rig.dynamicSpeedCapKmS = null;
+      return;
+    }
+    const camAbs = rig.positionAbs;
+    const k = this.heldKeys;
+    const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0);
+    const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0);
+    const lftIn = (k[" "] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0);
+    const fwd = rig.forward, right = rig.right, up = rig.up;
+    let moveDir = [
+      fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,
+      fwd[1] * fwdIn + right[1] * strIn + up[1] * lftIn,
+      fwd[2] * fwdIn + right[2] * strIn + up[2] * lftIn,
+    ];
+    const mLen = vNorm(moveDir);
+    if (mLen <= 1e-9) { rig.dynamicSpeedCapKmS = null; return; }
+    moveDir = vScale(moveDir, 1.0 / mLen);
+
+    const candidates = [];
+    if (this.trackedTarget) {
+      const pos = this._targetAbs(this.trackedTarget);
+      if (pos) {
+        const tk = this.trackedTarget.kind;
+        const kind = (tk === "galaxy" || tk === "core") ? "galaxy" : (tk === "system" || this.trackedTarget.key === "body:sun") ? "star" : "planet";
+        candidates.push([pos, this.trackedTarget.radiusKm || 0.0, kind]);
+      }
+    } else if (this.scaleMode === 1 || this.scaleMode === 2) {
+      if (this.solar.visible) {
+        for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+          const [p, r] = this._solarBodyAbsRadius(key);
+          candidates.push([p, r, key === "sun" ? "star" : "planet"]);
+        }
+      }
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        candidates.push([v.system.positionKm, v.local.starRadiusKm, "star"]);
+        for (const [, , bAbs, bRad] of v.local.pickables()) candidates.push([bAbs, bRad, "planet"]);
+      }
+    } else if (this.scaleMode === 3) {
+      const g = this._currentGalaxy();
+      if (g) candidates.push([g.centerKm, g.radiusKm, "galaxy"]);
+    } else if (this.scaleMode === 4 && this.nearbyGalaxies.length) {
+      for (const g of this.nearbyGalaxies.slice(0, 4)) candidates.push([g.centerKm, g.radiusKm, "galaxy"]);
+    }
+
+    const vSlider = rig.speedKmS;
+    const tBrake = this.scaleMode <= 2 ? 0.55 : 0.50;
+    const minDot = this.scaleMode <= 2 ? 0.92 : 0.88;
+    let bestCap = Infinity;
+
+    for (const [pos, rad, kind] of candidates) {
+      const toObj = vSub(pos, camAbs);
+      const dist = vNorm(toObj);
+      if (dist <= 1e-6) continue;
+      if (vDot(moveDir, vScale(toObj, 1.0 / dist)) < minDot) continue;
+
+      let stopDist;
+      if (kind === "planet") stopDist = Math.max(rad * 1.4, 500.0);
+      else if (kind === "star") stopDist = Math.max(rad * 1.6, 5.0e4);
+      else if (this.scaleMode === 3 || (this.trackedTarget && this.trackedTarget.kind === "core")) {
+        stopDist = Math.max(rad * 0.008, 40.0 * gen.KM_PER_LY);
+      } else {
+        stopDist = Math.max(rad * 0.02, 200.0 * gen.KM_PER_LY);
+      }
+
+      const remaining = dist - stopDist;
+      if (remaining <= 0.0) { bestCap = 0.0; break; }
+      const safe = remaining / tBrake;
+      if (safe >= vSlider) continue;
+      if (safe < bestCap) bestCap = safe;
+    }
+
+    rig.dynamicSpeedCapKmS = Number.isFinite(bestCap) ? bestCap : null;
+  }
+
+  nearestInterestTarget() {
+    if (this.trackedTarget) {
+      const pos = this._targetAbs(this.trackedTarget);
+      if (pos) return { ...this.trackedTarget, absPos: pos };
+    }
+    const camAbs = this.rig.positionAbs;
+    let best = null, bestDist = Infinity;
+    const mode = this.scaleMode;
+    if (mode === 1) {
+      if (this.solar.visible) {
+        for (const key of this.solar.bodyKeys) {
+          const [p, r] = this._solarBodyAbsRadius(key);
+          const d = vDist(p, camAbs);
+          if (d < bestDist) {
+            bestDist = d;
+            best = { kind: "body", key: `body:${key}`, name: this.solar.bodySpec(key).name, absPos: [...p], ref: key, radiusKm: r };
+          }
+        }
+      }
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        for (const [idx, rec, bAbs, rad] of v.local.pickables()) {
+          const d = vDist(bAbs, camAbs);
+          if (d < bestDist) {
+            bestDist = d;
+            best = { kind: "proc_planet", sysKey: v.system.key, index: idx, name: rec.name, absPos: [...bAbs], ref: rec, radiusKm: rad };
+          }
+        }
+      }
+    } else if (mode === 2) {
+      for (const v of this.systemViews.values()) {
+        const d = vDist(v.system.positionKm, camAbs);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { kind: "system", key: `sys:${v.system.key}`, name: v.system.name, absPos: [...v.system.positionKm], ref: v.system };
+        }
+      }
+    } else if (mode === 3 && this.nearbyGalaxies.length) {
+      const g = this.nearbyGalaxies[0];
+      return { kind: "galaxy", key: `gal:${g.key}`, name: g.name, absPos: [...g.centerKm], ref: g, radiusKm: g.radiusKm };
+    } else if (mode === 4 && this.universeLayer && this.universeLayer.galaxies.length) {
+      for (const g of this.universeLayer.galaxies) {
+        const d = vDist(g.centerKm, camAbs);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { kind: "galaxy", key: `gal:${g.key}`, name: g.name, absPos: [...g.centerKm], ref: g, radiusKm: g.radiusKm };
+        }
+      }
+    }
+    if (!best && this.nearbyGalaxies.length) {
+      const g = this.nearbyGalaxies[0];
+      best = { kind: "galaxy", key: `gal:${g.key}`, name: g.name, absPos: [...g.centerKm], ref: g, radiusKm: g.radiusKm };
+    }
+    return best;
+  }
+
+  _projectToScreen(absPos) {
+    const rel = vSub(absPos, this.rig.positionAbs);
+    const depth = vDot(rel, this.rig.forward);
+    if (depth <= 1e-6) return null;
+    const w = window.innerWidth, h = window.innerHeight;
+    const k = h / (2.0 * Math.tan((this.camera.fov * DEG2RAD) * 0.5));
+    const sx = w * 0.5 + (vDot(rel, this.rig.right) / depth) * k;
+    const sy = h * 0.5 - (vDot(rel, this.rig.up) / depth) * k;
+    return { sx, sy, depth, k };
+  }
+
+  pickTarget() {
+    const w = window.innerWidth, h = window.innerHeight;
+    const cx = this.mouseCaptured ? w * 0.5 : this.mouse.x;
+    const cy = this.mouseCaptured ? h * 0.5 : this.mouse.y;
+    const camAbs = this.rig.positionAbs;
+    const candidates = [];
+
+    if (this.scaleMode === 4 && this.universeLayer) {
+      for (const g of this.universeLayer.galaxies) {
+        const pr = this._projectToScreen(g.centerKm);
+        if (!pr) continue;
+        candidates.push({
+          kind: "galaxy", key: `gal:${g.key}`, name: g.name, subtitle: gen.galaxyCatalog(g),
+          absPos: g.centerKm, sx: pr.sx, sy: pr.sy, rPx: 18, ref: g, radiusKm: g.radiusKm,
+        });
+      }
+    }
+    if (this.scaleMode === 3) {
+      for (const v of this.galaxyViews.values()) {
+        const g = v.galaxy;
+        const pr = this._projectToScreen(g.centerKm);
+        if (!pr) continue;
+        const dist = Math.max(1, vDist(g.centerKm, camAbs));
+        const rPx = Math.max(20, (g.radiusKm / dist) * pr.k * 0.88);
+        candidates.push({
+          kind: "core", key: `core:${g.key}`, name: `${g.name}  ·  Core`,
+          subtitle: "Supermassive black hole  ·  accretion disk",
+          absPos: g.centerKm, sx: pr.sx, sy: pr.sy, rPx: Math.min(80, Math.max(22, rPx * 0.25)), ref: g, radiusKm: g.radiusKm,
+        });
+      }
+    }
+    if (this.scaleMode === 2 || this.scaleMode === 3) {
+      for (const v of this.systemViews.values()) {
+        if (v.system.isSol) continue;
+        const pr = this._projectToScreen(v.system.positionKm);
+        if (!pr) continue;
+        const dist = vDist(v.system.positionKm, camAbs);
+        const sp = gen.spectralInfo(v.system.spectral)[2];
+        const pl = v.system.planetCount === 1 ? "1 planet" : `${v.system.planetCount} planets`;
+        candidates.push({
+          kind: "system", key: `sys:${v.system.key}`, name: v.system.name,
+          subtitle: `${sp}  ·  ${pl}  ·  ${formatDistance(dist)} away`,
+          absPos: v.system.positionKm, sx: pr.sx, sy: pr.sy, rPx: 18, ref: v.system, radiusKm: v.system.starRadiusKm,
+        });
+      }
+    }
+    if (this.solar.visible && (this.scaleMode === 1 || this.scaleMode === 2)) {
+      for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        const [p, r] = this._solarBodyAbsRadius(key);
+        const pr = this._projectToScreen(p);
+        if (!pr) continue;
+        const dist = Math.max(1, vDist(p, camAbs));
+        const rPx = Math.max(18, Math.min(180, Math.atan(r / dist) * pr.k * 1.15 + 6));
+        const name = key === "sun" ? "Sun" : key === "moon" ? "Moon" : this.solar.bodySpec(key).name;
+        const subtitle = key === "sun" ? solar.SUN_INFO : key === "moon" ? solar.MOON_INFO : this.solar.bodySpec(key).info;
+        candidates.push({ kind: "body", key: `body:${key}`, name, subtitle, absPos: p, sx: pr.sx, sy: pr.sy, rPx, ref: key, radiusKm: r });
+      }
+    }
+
+    let best = null, bestScore = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(cx - c.sx, cy - c.sy);
+      if (d > c.rPx) continue;
+      const score = (c.kind === "galaxy" ? 10 : 0) + d / Math.max(1, c.rPx);
+      if (score < bestScore) { bestScore = score; best = c; }
+    }
+    return best;
+  }
+
+  setScaleMode(mode, fly = true) {
+    if (!SCALE_MODE_NAMES[mode]) return;
+    this.scaleMode = mode;
+    this.rig.setLogSpeed(SCALE_LOG_SPEED[mode]);
+    this.hoverTarget = null;
+    if (mode === 3) {
+      this.focusGalaxy = this.activeGalaxy || this.nearbyGalaxies[0] || this.field.homeGalaxy();
+    }
+    if (fly) this._flyForMode(mode);
+  }
+
+  _flyForMode(mode) {
+    const camAbs = this.rig.positionAbs;
+    if (mode === 1) {
+      const earth = this.solar.bodyAbs("earth");
+      this._launchTravel({
+        kind: "body", key: "body:earth", name: "Earth",
+        subtitle: this.solar.bodySpec("earth").info, absPos: [...earth], ref: "earth",
+        radiusKm: this.solar.bodyRadiusKm("earth"),
+      });
+    } else if (mode === 2) {
+      const dir = [0.30, 0.88, 0.36];
+      const dl = vNorm(dir);
+      const dest = vAdd(this.solar.sunAbs, vScale(dir, (42.0 * gen.KM_PER_AU) / dl));
+      this._clearTracking();
+      this.rig.flyTo(dest, this.solar.sunAbs, null, "Sol System");
+    } else if (mode === 3) {
+      const g = this._currentGalaxy();
+      if (!g) return;
+      this.focusGalaxy = g;
+      this._launchTravel({ kind: "galaxy", key: `gal:${g.key}`, name: g.name, subtitle: gen.galaxyCatalog(g), absPos: g.centerKm, ref: g, radiusKm: g.radiusKm });
+    } else if (mode === 4) {
+      const g = this._currentGalaxy();
+      if (!g) return;
+      const normal = [g.basis[0][1], g.basis[1][1], g.basis[2][1]];
+      const dest = vAdd(g.centerKm, vScale(normal, 3.4 * gen.GALAXY_SECTOR_SIZE_KM));
+      this._clearTracking();
+      this.rig.flyTo(dest, g.centerKm, null, "Universe Overview");
+    }
+  }
+
+  _launchTravel(target) {
+    if (["body", "proc_planet", "system", "core"].includes(target.kind)) this._startTracking(target);
+    else this._clearTracking();
+    this.flyToTarget(target);
+  }
+
+  _activateTarget(target) {
+    let newMode = this.scaleMode;
+    if (target.kind === "galaxy" || target.kind === "core") {
+      newMode = 3;
+      if (target.ref) this.focusGalaxy = target.ref;
+    } else if (target.kind === "system") newMode = 2;
+    else if (target.kind === "body" || target.kind === "proc_planet") newMode = 1;
+    if (newMode !== this.scaleMode) this.setScaleMode(newMode, false);
+    this._launchTravel(target);
+  }
+
+  flyToTarget(target) {
+    const camAbs = this.rig.positionAbs;
+    let dest, look;
+    if (target.kind === "galaxy" || target.kind === "core") {
+      const g = target.ref;
+      const normal = [g.basis[0][1], g.basis[1][1], g.basis[2][1]];
+      const bx = [g.basis[0][0], g.basis[1][0], g.basis[2][0]];
+      const approach = vSub(camAbs, g.centerKm);
+      const len = vNorm(approach);
+      const aNorm = len > 1e-6 ? vScale(approach, 1 / len) : bx;
+      const sideSign = vDot(aNorm, normal) >= 0 ? 1.0 : -1.0;
+      const d = target.kind === "galaxy"
+        ? vAdd(vScale(normal, sideSign * 0.88), vScale(bx, 0.45))
+        : vAdd(vScale(normal, sideSign * 0.94), vScale(bx, 0.28));
+      const dl = vNorm(d) || 1.0;
+      const factor = target.kind === "galaxy" ? GALAXY_VISTA_FACTOR : CORE_APPROACH_FACTOR;
+      dest = vAdd(g.centerKm, vScale(d, (g.radiusKm * factor) / dl));
+      look = g.centerKm;
+    } else if (target.kind === "system") {
+      dest = vAdd(target.ref.positionKm, [0.25 * gen.KM_PER_AU, 0.18 * gen.KM_PER_AU, 0.35 * gen.KM_PER_AU]);
+      look = target.ref.positionKm;
+    } else {
+      const bodyAbs = target.absPos;
+      const radius = target.radiusKm || 10000;
+      const inc = vSub(camAbs, bodyAbs);
+      const l = vNorm(inc);
+      const base = l > 1e-6 ? vScale(inc, 1 / l) : [0.55, 0.32, 0.77];
+      const side = vCross(base, [0, 1, 0]);
+      const sl = vNorm(side) || 1;
+      const dir = vAdd(base, vAdd(vScale(side, 0.2 / sl), [0, 0.16, 0]));
+      const dl = vNorm(dir) || 1;
+      const factor = target.ref === "sun" ? 6.5 : 4.8;
+      dest = vAdd(bodyAbs, vScale(dir, Math.max(radius * factor, 1500) / dl));
+      look = bodyAbs;
+    }
+    this.rig.flyTo(dest, look, null, target.name);
+  }
+
+  locationBreadcrumb() {
+    const camAbs = this.rig.positionAbs;
+    if (this.rig.isTravelling && this.rig.travel) {
+      const rem = vDist(this.rig.travel.endAbs, camAbs);
+      return [
+        `IN TRANSIT  ->  ${this.rig.travel.label.toUpperCase()}`,
+        `${Math.round(this.rig.travelProgress * 100)}%  ·  ${formatDistance(rem)} remaining  ·  Esc cancels`,
+      ];
+    }
+    if (this.scaleMode === 4) {
+      if (this.nearbyGalaxies.length) {
+        const g = this.nearbyGalaxies[0];
+        return ["UNIVERSE", `Nearest galaxy: ${g.name}  ·  ${formatDistance(vDist(g.centerKm, camAbs))}`];
+      }
+      return ["UNIVERSE", "Cosmic sectors"];
+    }
+    if (this.scaleMode === 3) {
+      const g = this.activeGalaxy || this.nearbyGalaxies[0] || this._currentGalaxy();
+      return g ? [g.name.toUpperCase(), gen.galaxyCatalog(g)] : ["GALAXY", "Intergalactic space"];
+    }
+    if (this.solar.visible) {
+      const dSun = vDist(this.solar.sunAbs, camAbs);
+      if (dSun < 0.08 * gen.KM_PER_LY) {
+        const title = "SOL SYSTEM — MILKY WAY";
+        if (this.scaleMode === 1) {
+          let bestK = "earth", bestD = Infinity;
+          for (const k of this.solar.bodyKeys) {
+            const d = vDist(this.solar.bodyAbs(k), camAbs);
+            if (d < bestD) { bestD = d; bestK = k; }
+          }
+          return [title, `Nearest planet: ${this.solar.bodySpec(bestK).name}  ·  ${formatDistance(bestD)}`];
+        }
+        return [title, `8 planets  ·  ${formatDistance(dSun)} from the Sun`];
+      }
+    }
+    if (this.nearbyGalaxies.length) {
+      return [this.nearbyGalaxies[0].name.toUpperCase(), gen.galaxyCatalog(this.nearbyGalaxies[0])];
+    }
+    return ["UNIVERSE", "No galaxy in range"];
+  }
+
+  toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
+  _isEditing() {
+    return document.activeElement === this.hudEls.seedInput;
+  }
+
+  _bindEvents() {
+    const h = this.hudEls;
+    const togglePage = (page) => {
+      this._activePage = this._activePage === page ? null : page;
+      h.panelSettings.classList.toggle("open", this._activePage === "settings");
+      h.panelControls.classList.toggle("open", this._activePage === "controls");
+      h.panelInfo.classList.toggle("open", this._activePage === "info");
+    };
+    h.btnSettings.addEventListener("click", () => togglePage("settings"));
+    h.btnControls.addEventListener("click", () => togglePage("controls"));
+    h.btnInfo.addEventListener("click", () => togglePage("info"));
+    h.btnEngage.addEventListener("click", () => { this.applySeed(h.seedInput.value); h.seedInput.blur(); });
+    h.btnRandom.addEventListener("click", () => this.randomizeSeed());
+    h.seedInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { this.applySeed(h.seedInput.value); h.seedInput.blur(); }
+      e.stopPropagation();
+    });
+    h.sensSlider.addEventListener("input", () => {
+      this.rig.setLookSensitivity(parseFloat(h.sensSlider.value));
+      h.sensReadout.textContent = `${this.rig.lookSensitivity.toFixed(2)}x`;
+    });
+    h.speedSlider.addEventListener("input", () => {
+      this.rig.setSpeedFraction(parseFloat(h.speedSlider.value));
+    });
+    h.btnAutoSlow.addEventListener("click", () => this.toggleDynamicSpeed());
+    h.btnFullscreen.addEventListener("click", () => this.toggleFullscreen());
+    h.scaleButtons.forEach((btn) => {
+      btn.addEventListener("click", () => this.setScaleMode(Number(btn.dataset.mode)));
+    });
+
+    this.canvas.addEventListener("mousedown", (e) => {
+      if (e.button === 2) { this.mouse.right = true; return; }
+      if (e.button !== 0) return;
+      if (!this.mouseCaptured) {
+        const t = !this.rig.isTravelling ? this.pickTarget() : null;
+        this.mouseCaptured = true;
+        this.canvas.requestPointerLock?.();
+        if (t) this._activateTarget(t);
+      } else if (!this.rig.isTravelling) {
+        const t = this.pickTarget();
+        if (t) this._activateTarget(t);
+      }
+    });
+    window.addEventListener("mouseup", (e) => { if (e.button === 2) this.mouse.right = false; });
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    document.addEventListener("pointerlockchange", () => {
+      this.mouse.locked = document.pointerLockElement === this.canvas;
+      this.mouseCaptured = this.mouse.locked;
+    });
+    document.addEventListener("mousemove", (e) => {
+      this.mouse.x = e.clientX;
+      this.mouse.y = e.clientY;
+      if (this.mouse.locked || this.mouse.right) {
+        this.mouse.vx += e.movementX / Math.max(1, window.innerHeight);
+        this.mouse.vy += e.movementY / Math.max(1, window.innerHeight);
+      }
+    });
+    window.addEventListener("wheel", (e) => {
+      if (e.target.closest(".panel")) return;
+      this.rig.nudgeSpeed(e.deltaY < 0 ? 1.0 : -1.0);
+    }, { passive: true });
+    window.addEventListener("keydown", (e) => {
+      if (this._isEditing()) {
+        if (e.key === "Escape") h.seedInput.blur();
+        return;
+      }
+      const k = e.key.toLowerCase();
+      this.heldKeys[k] = true;
+      if (k === "f11") { e.preventDefault(); this.toggleFullscreen(); }
+      else if (k === "escape") {
+        this.rig.cancelTravel();
+        this._clearTracking();
+        this.mouseCaptured = false;
+        document.exitPointerLock?.();
+      } else if (k === "tab" || k === "m") {
+        e.preventDefault();
+        this.mouseCaptured = !this.mouseCaptured;
+        if (this.mouseCaptured) this.canvas.requestPointerLock?.();
+        else document.exitPointerLock?.();
+      } else if (k === "v") this.toggleDynamicSpeed();
+      else if (k === "h") this.goHome();
+      else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
+    });
+    window.addEventListener("keyup", (e) => { this.heldKeys[e.key.toLowerCase()] = false; });
+    window.addEventListener("resize", () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  }
+
+  _updateHud() {
+    const h = this.hudEls;
+    const rig = this.rig;
+    const [line1, line2] = this.locationBreadcrumb();
+    h.crumbTitle.textContent = line1;
+    h.crumbSub.textContent = line2;
+
+    const spd = rig.dynamicSpeedActive ? `${rig.effectiveSpeedLabel} · AUTO` : rig.dynamicSpeedEnabled ? `${rig.speedLabel} · AUTO` : rig.speedLabel;
+    h.speedReadout.textContent = spd;
+    h.speedSlider.value = rig.speedFraction.toFixed(4);
+    h.btnAutoSlow.textContent = rig.dynamicSpeedEnabled ? "AUTO-SLOW: ON" : "AUTO-SLOW: OFF";
+    h.btnAutoSlow.classList.toggle("active", rig.dynamicSpeedEnabled);
+    h.scaleButtons.forEach((b) => b.classList.toggle("active", Number(b.dataset.mode) === this.scaleMode));
+    h.crosshair.style.display = this.mouseCaptured && !this._isEditing() ? "block" : "none";
+
+    const camAbs = rig.positionAbs;
+    const sec = this.field.hash.coords(camAbs);
+    const ly = camAbs.map((v) => v / gen.KM_PER_LY);
+    h.modeChip.textContent = `MODE ${this.scaleMode} · ${SCALE_MODE_NAMES[this.scaleMode]}`;
+    h.coordsText.textContent = `XYZ ${ly[0].toFixed(1)}, ${ly[1].toFixed(1)}, ${ly[2].toFixed(1)} ly · SEC ${sec[0]},${sec[1]},${sec[2]}`;
+    h.infoSector.textContent = `${sec[0]}, ${sec[1]}, ${sec[2]}`;
+    h.infoCore.textContent = this.nearbyGalaxies[0] ? formatDistance(vDist(this.nearbyGalaxies[0].centerKm, camAbs)) : "-";
+    h.infoSystems.textContent = `${this.systemViews.size} loaded`;
+    h.infoShifts.textContent = String(rig.originShifts);
+    h.infoOffset.textContent = formatDistance(vNorm(rig.positionLocal));
+
+    // Tooltip
+    if (this.hoverTarget && !this.rig.isTravelling) {
+      h.tooltip.style.display = "block";
+      h.tooltipName.textContent = this.hoverTarget.name;
+      h.tooltipSub.textContent = this.hoverTarget.subtitle;
+    } else {
+      h.tooltip.style.display = "none";
+    }
+
+    // Nearest POI Arrow
+    const target = this.nearestInterestTarget();
+    if (!target || this._isEditing()) {
+      h.poiArrow.style.display = "none";
+      h.poiLabel.style.display = "none";
+    } else {
+      const rel = vSub(target.absPos, camAbs);
+      const dist = vNorm(rel);
+      const pr = this._projectToScreen(target.absPos);
+      const w = window.innerWidth, ht = window.innerHeight;
+      h.poiArrow.style.display = "block";
+      h.poiLabel.style.display = "block";
+      h.poiLabel.textContent = `${target.name.toUpperCase().slice(0, 16)} · ${formatDistance(dist)}`;
+      if (pr && pr.sx > 60 && pr.sx < w - 60 && pr.sy > 60 && pr.sy < ht - 60) {
+        h.poiArrow.style.left = `${pr.sx}px`;
+        h.poiArrow.style.top = `${pr.sy - 26}px`;
+        h.poiArrow.style.transform = "translate(-50%, -50%) rotate(180deg)";
+        h.poiLabel.style.left = `${pr.sx}px`;
+        h.poiLabel.style.top = `${pr.sy - 44}px`;
+      } else {
+        let dx = vDot(rel, rig.right);
+        let dy = -vDot(rel, rig.up);
+        if (Math.hypot(dx, dy) < 1e-6) dy = 1.0;
+        const ang = Math.atan2(dy, dx);
+        const rx = Math.max(120, w * 0.41);
+        const ry = Math.max(90, ht * 0.36);
+        const ax = w * 0.5 + Math.cos(ang) * rx;
+        const ay = ht * 0.5 + Math.sin(ang) * ry;
+        h.poiArrow.style.left = `${ax}px`;
+        h.poiArrow.style.top = `${ay}px`;
+        h.poiArrow.style.transform = `translate(-50%, -50%) rotate(${(ang * 180) / Math.PI + 90}deg)`;
+        h.poiLabel.style.left = `${ax}px`;
+        h.poiLabel.style.top = `${ay + (dy < 0 ? 20 : -20)}px`;
+      }
+    }
+  }
+
+  _loop(now) {
+    requestAnimationFrame(this._loop);
+    if (this._initializing || !this.field) return;
+    const dt = Math.min(Math.max((now - this._lastTime) / 1000.0, 0.0), 0.1);
+    this._lastTime = now;
+
+    const editing = this._isEditing();
+    this.rig.controlsEnabled = !editing;
+    this.rig.lookEnabled = !editing;
+    this.rig.cursorLocked = this.mouseCaptured && !editing;
+
+    if (this.trackedTarget) {
+      const cur = this._targetAbs(this.trackedTarget);
+      if (cur && this._trackedPos) {
+        const delta = vSub(cur, this._trackedPos);
+        if (vNorm(delta) > 0.0) this.rig.translateAbs(delta);
+        this._trackedPos = cur;
+      }
+    }
+    this._updateDynamicSpeed();
+    this.rig.update(dt);
+    if (this.trackedTarget && this.rig.manualInputDown()) this._clearTracking();
+    this.simTime += dt;
+
+    this._streamTimer -= dt;
+    if (this._streamTimer <= 0.0) {
+      this._updateStreaming(false);
+      this._streamTimer = STREAM_INTERVAL;
+    }
+    this._updateWorld(dt);
+    this._updateClipPlanes();
+
+    this.hoverTarget = (!editing && !this.rig.isTravelling) ? this.pickTarget() : null;
+    this._updateHud();
+    this.renderer.render(this.scene, this.camera);
+  }
+}
