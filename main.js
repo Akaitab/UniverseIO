@@ -730,23 +730,52 @@ class LocalSystemView {
         anchor.add(compactHalo);
       }
 
+      let pulsarNebulas = [];
+      let pulsarBeamMats = [];
       if (st.starClass === "pulsar") {
         pulsarRig = new THREE.Group();
         const beamTilt = new THREE.Group();
         beamTilt.rotation.z = st.pulsarTiltRad || 0.55;
-        const beamLen = Math.max(st.starRadiusKm * 26.0, 1.8e6);
-        const beamRad = Math.max(st.starRadiusKm * 2.2, 1.4e5);
-        const beamMat = exotics.makePulsarBeamMaterial(st.starColor);
+        const rStar = st.starRadiusKm;
+        const beamLen = Math.max(rStar * 34.0, 2.8e6);
+        const baseOuter = rStar * 0.16;
+        const tipOuter = rStar * 2.15;
+        const baseCore = rStar * 0.06;
+        const tipCore = rStar * 0.65;
 
-        const coneGeo = new THREE.ConeGeometry(beamRad, beamLen, 20, 1, true);
-        coneGeo.translate(0, beamLen * 0.5, 0);
-        const jetNorth = new THREE.Mesh(coneGeo, beamMat);
-        jetNorth.rotation.x = Math.PI;
-        const jetSouth = new THREE.Mesh(coneGeo, beamMat);
-        beamTilt.add(jetNorth);
-        beamTilt.add(jetSouth);
+        const outerMat = exotics.makePulsarBeamMaterial(st.starColor, false);
+        const coreMat = exotics.makePulsarBeamMaterial(st.starColor, true);
+        pulsarBeamMats.push(outerMat, coreMat);
+
+        // Pinpoint-thin near the magnetic poles, gradually flaring outward
+        const outerGeo = new THREE.CylinderGeometry(tipOuter, baseOuter, beamLen, 24, 1, true);
+        outerGeo.translate(0, beamLen * 0.5, 0);
+        const coreGeo = new THREE.CylinderGeometry(tipCore, baseCore, beamLen, 20, 1, true);
+        coreGeo.translate(0, beamLen * 0.5, 0);
+
+        const jetOuterN = new THREE.Mesh(outerGeo, outerMat);
+        const jetCoreN = new THREE.Mesh(coreGeo, coreMat);
+        const jetOuterS = new THREE.Mesh(outerGeo, outerMat);
+        const jetCoreS = new THREE.Mesh(coreGeo, coreMat);
+        jetOuterS.rotation.x = Math.PI;
+        jetCoreS.rotation.x = Math.PI;
+
+        beamTilt.add(jetOuterN, jetCoreN, jetOuterS, jetCoreS);
         pulsarRig.add(beamTilt);
         anchor.add(pulsarRig);
+
+        // Surrounding pulsar wind nebula (layered blue-indigo drifting gas cloud)
+        const nebGeo = new THREE.SphereGeometry(1, 32, 24);
+        const scales = [rStar * 14.0, rStar * 24.0, rStar * 38.0];
+        for (let ni = 0; ni < scales.length; ni++) {
+          const nebMat = exotics.makePulsarNebulaMaterial(ni === 0 ? [0.42, 0.72, 1.0] : [0.22, 0.44, 0.92]);
+          const nebMesh = new THREE.Mesh(nebGeo, nebMat);
+          nebMesh.scale.setScalar(scales[ni]);
+          nebMesh.rotation.set(ni * 0.8, ni * 1.3, ni * 0.5);
+          nebMesh.frustumCulled = false;
+          anchor.add(nebMesh);
+          pulsarNebulas.push(nebMesh);
+        }
       }
 
       // Orbit ring for binary/trinary companions
@@ -761,7 +790,7 @@ class LocalSystemView {
       }
 
       this.starGroup.add(anchor);
-      this.starViews.push({ spec: st, anchor, sphere, corona, pulsarRig, compactHalo, starOrbit });
+      this.starViews.push({ spec: st, anchor, sphere, corona, pulsarRig, pulsarNebulas, pulsarBeamMats, compactHalo, starOrbit });
     }
 
     // Legacy alias kept for compatibility
@@ -852,7 +881,16 @@ class LocalSystemView {
       if (sv.pulsarRig) {
         const spin = (st.pulsarSpinRadSec || 4.0) * wallSec;
         sv.pulsarRig.rotation.y = spin;
-        sv.pulsarRig.children[0].children[0].material.uniforms.uTime.value = wallSec;
+        if (sv.pulsarBeamMats) {
+          for (const bm of sv.pulsarBeamMats) bm.uniforms.uTime.value = wallSec;
+        }
+        if (sv.pulsarNebulas) {
+          for (let ni = 0; ni < sv.pulsarNebulas.length; ni++) {
+            const nm = sv.pulsarNebulas[ni];
+            nm.material.uniforms.uTime.value = wallSec;
+            nm.rotation.y += (ni % 2 === 0 ? 0.0004 : -0.00025);
+          }
+        }
       }
       if (sv.starOrbit) {
         sv.starOrbit.visible = show;

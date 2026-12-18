@@ -580,7 +580,56 @@ export function makeHypergiantCoronaMaterial(color) {
   });
 }
 
-export function makePulsarBeamMaterial(color) {
+export function makePulsarBeamMaterial(color, isCore = false) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Vector3(color[0], color[1], color[2]) },
+      uTime: { value: 0.0 },
+      uIsCore: { value: isCore ? 1.0 : 0.0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uIsCore;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      void main() {
+        float along = vUv.y;
+        // Soft edge falloff so the beam looks cylindrical and volumetric from any angle
+        float facing = abs(dot(normalize(vNormal), normalize(vViewDir)));
+        float radial = uIsCore > 0.5 ? pow(facing, 1.4) : pow(facing, 2.3);
+        float pulse = 0.78 + 0.22 * sin(along * 22.0 - uTime * 9.5);
+        float fade = smoothstep(0.0, 0.025, along) * (1.0 - smoothstep(0.18, 1.0, along));
+        float baseBright = uIsCore > 0.5 ? 1.25 : 0.62;
+        float alpha = radial * fade * pulse * baseBright;
+        vec3 deepBlue = vec3(0.20, 0.42, 0.96);
+        vec3 beamCol = uIsCore > 0.5
+          ? mix(vec3(0.62, 0.84, 1.0), vec3(1.0, 1.0, 1.0), pow(1.0 - along, 1.3))
+          : mix(deepBlue, mix(uColor, vec3(0.86, 0.94, 1.0), 0.35), (1.0 - along) * 0.65);
+        gl_FragColor = vec4(beamCol * alpha * 1.45, alpha);
+      }
+    `,
+  });
+}
+
+export function makePulsarNebulaMaterial(color) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Vector3(color[0], color[1], color[2]) },
@@ -589,25 +638,66 @@ export function makePulsarBeamMaterial(color) {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
+    side: THREE.BackSide,
     vertexShader: `
-      varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
       void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uTime;
-      varying vec2 vUv;
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      float noise(vec3 x) {
+        vec3 i = floor(x);
+        vec3 f = fract(x);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+              mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+          mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+              mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y),
+          f.z
+        );
+      }
+      float fbm(vec3 p) {
+        float v = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 4; i++) {
+          v += a * noise(p);
+          p *= 2.07;
+          a *= 0.5;
+        }
+        return v;
+      }
       void main() {
-        float along = vUv.y;
-        float pulse = 0.65 + 0.35 * sin(along * 26.0 - uTime * 14.0);
-        float fade = (1.0 - smoothstep(0.05, 1.0, along)) * smoothstep(0.0, 0.08, along);
-        float alpha = fade * pulse * 0.72;
-        vec3 col = mix(uColor, vec3(1.0, 1.0, 1.0), (1.0 - along) * 0.55);
-        gl_FragColor = vec4(col * alpha * 1.5, alpha);
+        vec3 p = normalize(vLocalPos);
+        float t = uTime * 0.04;
+        float n1 = fbm(p * 3.1 + vec3(t, -t * 0.6, t * 0.4));
+        float n2 = fbm(p * 6.4 - vec3(t * 0.8, t * 0.5, -t * 0.3));
+        float cloud = smoothstep(0.28, 0.82, n1 * 0.65 + n2 * 0.35);
+        float rim = abs(dot(normalize(vNormal), normalize(vViewDir)));
+        // Soft billowing cloud visible across the whole interior, fading smoothly at the outer shell edge
+        float edge = smoothstep(0.0, 0.55, rim);
+        float alpha = cloud * edge * 0.34;
+        vec3 deepNebula = vec3(0.11, 0.22, 0.58);
+        vec3 brightWisp = mix(uColor, vec3(0.68, 0.84, 1.0), 0.45);
+        vec3 col = mix(deepNebula, brightWisp, cloud * 0.72);
+        gl_FragColor = vec4(col * alpha * 1.35, alpha);
       }
     `,
   });
