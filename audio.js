@@ -833,55 +833,78 @@ export class StellarAudio {
   playMassiveDetonation(sizeMul = 1.0) {
     const ctx = this.ensure(); if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    this.duck(6.5 * Math.min(1.5, sizeMul));
+    this.duck(5.5 * Math.min(1.5, sizeMul));
 
-    // 1. Ultra-deep seismic sub-bass drop (58 -> 18 Hz over 4.8s!)
-    const sub1 = ctx.createOscillator(); const sg1 = ctx.createGain();
-    sub1.type = "sine";
-    sub1.frequency.setValueAtTime(58, now);
-    sub1.frequency.exponentialRampToValueAtTime(18, now + 4.8);
-    sg1.gain.setValueAtTime(0.001, now);
-    sg1.gain.linearRampToValueAtTime(1.0, now + 0.04);
-    sg1.gain.exponentialRampToValueAtTime(0.001, now + 5.8);
-    sub1.connect(sg1); sg1.connect(this.sfxBus);
-    sub1.start(now); sub1.stop(now + 6.0);
+    // Shared warm air-clipping saturation bus so the explosion TEARS like a real shockwave!
+    const sat = ctx.createWaveShaper();
+    sat.curve = this._makeDistortionCurve(34);
+    const satOut = ctx.createGain();
+    satOut.gain.value = 0.92;
+    sat.connect(satOut);
+    satOut.connect(this.sfxBus);
 
-    // 2. Warm chest-punch low body drop (88 -> 24 Hz over 4.2s)
-    const sub2 = ctx.createOscillator(); const sg2 = ctx.createGain();
-    sub2.type = "triangle";
-    sub2.frequency.setValueAtTime(88, now);
-    sub2.frequency.exponentialRampToValueAtTime(24, now + 4.2);
-    const lp2 = ctx.createBiquadFilter(); lp2.type = "lowpass"; lp2.frequency.value = 140;
-    sg2.gain.setValueAtTime(0.001, now);
-    sg2.gain.linearRampToValueAtTime(0.75, now + 0.05);
-    sg2.gain.exponentialRampToValueAtTime(0.001, now + 4.8);
-    sub2.connect(lp2); lp2.connect(sg2); sg2.connect(this.sfxBus);
-    sub2.start(now); sub2.stop(now + 5.0);
+    // 1. INSTANT EXPLOSIVE CONCUSSION CRACK (4ms snap -> 160ms punch! What makes it sound like a REAL explosion!)
+    const snapBuf = this._makeNoiseBuffer(0.28, false);
+    const snapSrc = ctx.createBufferSource(); snapSrc.buffer = snapBuf;
+    const snapLp = ctx.createBiquadFilter(); snapLp.type = "lowpass";
+    snapLp.frequency.setValueAtTime(1650, now);
+    snapLp.frequency.exponentialRampToValueAtTime(190, now + 0.22);
+    const snapG = ctx.createGain();
+    snapG.gain.setValueAtTime(0.001, now);
+    snapG.gain.linearRampToValueAtTime(1.0, now + 0.004);
+    snapG.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    snapSrc.connect(snapLp); snapLp.connect(snapG); snapG.connect(sat);
+    snapSrc.start(now); snapSrc.stop(now + 0.28);
 
-    // 3. Thick, drawn-out BROWN NOISE shockwave roar (ZERO high-pitched hiss! Capped at 340 Hz -> 52 Hz!)
-    const nBuf = this._makeNoiseBuffer(11.5, true);
-    const nSrc = ctx.createBufferSource(); nSrc.buffer = nBuf;
-    const nLp = ctx.createBiquadFilter(); nLp.type = "lowpass";
-    nLp.frequency.setValueAtTime(340, now);
-    nLp.frequency.exponentialRampToValueAtTime(52, now + 10.5);
-    const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.001, now);
-    ng.gain.linearRampToValueAtTime(0.98, now + 0.08);
-    ng.gain.linearRampToValueAtTime(0.72, now + 2.8);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 11.4);
-    nSrc.connect(nLp); nLp.connect(ng); ng.connect(this.sfxBus);
-    nSrc.start(now); nSrc.stop(now + 11.6);
+    // 2. MASSIVE CHEST-PUNCH SUB-BASS DROP (64 -> 18 Hz)
+    const sub = ctx.createOscillator(); const sg = ctx.createGain();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(64, now);
+    sub.frequency.exponentialRampToValueAtTime(18, now + 2.8);
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(1.0, now + 0.012);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 3.8);
+    sub.connect(sg); sg.connect(this.sfxBus);
+    sub.start(now); sub.stop(now + 4.0);
 
-    // 4. Deep echoing aftershock rumble tail (12s!)
-    const dBuf = this._makeNoiseBuffer(12.0, true);
-    const dSrc = ctx.createBufferSource(); dSrc.buffer = dBuf;
-    const dLp = ctx.createBiquadFilter(); dLp.type = "lowpass"; dLp.frequency.value = 95;
-    const dg = ctx.createGain();
-    dg.gain.setValueAtTime(0.001, now + 0.6);
-    dg.gain.linearRampToValueAtTime(0.62, now + 2.2);
-    dg.gain.exponentialRampToValueAtTime(0.001, now + 12.0);
-    dSrc.connect(dLp); dLp.connect(dg); dg.connect(this.sfxBus);
-    dSrc.start(now + 0.6); dSrc.stop(now + 12.2);
+    // 3. SATURATED TEARING SHOCKWAVE ROAR (white+brown noise swept 720 -> 58 Hz over 8.5s)
+    const roarBuf = this._makeNoiseBuffer(9.0, false);
+    const roarSrc = ctx.createBufferSource(); roarSrc.buffer = roarBuf;
+    const roarLp = ctx.createBiquadFilter(); roarLp.type = "lowpass";
+    roarLp.frequency.setValueAtTime(720, now);
+    roarLp.frequency.exponentialRampToValueAtTime(220, now + 1.2);
+    roarLp.frequency.exponentialRampToValueAtTime(58, now + 8.5);
+    const roarG = ctx.createGain();
+    roarG.gain.setValueAtTime(0.001, now);
+    roarG.gain.linearRampToValueAtTime(0.95, now + 0.02);
+    roarG.gain.exponentialRampToValueAtTime(0.32, now + 2.2);
+    roarG.gain.exponentialRampToValueAtTime(0.001, now + 8.8);
+    roarSrc.connect(roarLp); roarLp.connect(roarG); roarG.connect(sat);
+    roarSrc.start(now); roarSrc.stop(now + 9.0);
+
+    // 4. ROLLING DEEP AFTERSHOCK RUMBLE TAIL (10s)
+    const tailBuf = this._makeNoiseBuffer(10.0, true);
+    const tailSrc = ctx.createBufferSource(); tailSrc.buffer = tailBuf;
+    const tailLp = ctx.createBiquadFilter(); tailLp.type = "lowpass"; tailLp.frequency.value = 115;
+    const tailG = ctx.createGain();
+    tailG.gain.setValueAtTime(0.001, now + 0.2);
+    tailG.gain.linearRampToValueAtTime(0.75, now + 1.1);
+    tailG.gain.exponentialRampToValueAtTime(0.001, now + 10.0);
+    tailSrc.connect(tailLp); tailLp.connect(tailG); tailG.connect(this.sfxBus);
+    tailSrc.start(now + 0.2); tailSrc.stop(now + 10.2);
+
+    // 5. Distant crackling debris pops in the blast aftermath
+    for (let i = 0; i < 6; i++) {
+      const t0 = now + 0.55 + i * 0.42 + Math.random() * 0.35;
+      const dB = this._makeNoiseBuffer(0.09, false);
+      const dS = ctx.createBufferSource(); dS.buffer = dB;
+      const dBp = ctx.createBiquadFilter(); dBp.type = "bandpass"; dBp.frequency.value = 520 + Math.random() * 480;
+      const dG = ctx.createGain();
+      dG.gain.setValueAtTime(0.28 - i * 0.03, t0);
+      dG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.085);
+      dS.connect(dBp); dBp.connect(dG); dG.connect(this.sfxBus);
+      dS.start(t0); dS.stop(t0 + 0.095);
+    }
   }
 
   // Sharp, visceral, non-melodic RAZOR SLASH (fast whip air-cut + brief bright steel ring + cleave thud)
