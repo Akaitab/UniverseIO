@@ -188,6 +188,42 @@ class DestructionAudio {
     src.connect(lp); lp.connect(ng); ng.connect(ctx.destination);
     src.start(now);
   }
+  playSlash() {
+    const ctx = this._ensure(); if (!ctx) return;
+    const now = ctx.currentTime;
+    // Metallic high-speed whoosh
+    const len = Math.floor(ctx.sampleRate * 0.65);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env * 0.6;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(2400, now);
+    bp.frequency.exponentialRampToValueAtTime(280, now + 0.55);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    src.connect(bp); bp.connect(g); g.connect(ctx.destination);
+    src.start(now);
+
+    // Deep resonant slice ring
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(260, now + 0.12);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 1.15);
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.20, now + 0.14);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+    osc.connect(og); og.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 1.3);
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -529,6 +565,100 @@ function buildStationMesh(beamColorHex) {
   return group;
 }
 
+
+function buildSwordMesh() {
+  // Normalized unit height: total length = 1.0 (scaled to 6.0 * R = 3x target diameter!)
+  const group = new THREE.Group();
+  const fadeMats = [];
+
+  const mkMat = (color, opacity = 1.0, additive = false) => {
+    const m = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      depthWrite: !additive,
+      side: THREE.DoubleSide,
+    });
+    m.userData.baseOp = opacity;
+    fadeMats.push(m);
+    return m;
+  };
+
+  // Tapered main blade (spans y = -0.32 to +0.50)
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0, 0.52);      // razor tip
+  bladeShape.lineTo(0.068, 0.34);
+  bladeShape.lineTo(0.082, -0.22);
+  bladeShape.lineTo(-0.082, -0.22);
+  bladeShape.lineTo(-0.068, 0.34);
+  bladeShape.closePath();
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.024, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 2 });
+  bladeGeo.translate(0, 0, -0.012);
+  const blade = new THREE.Mesh(bladeGeo, mkMat(0xdceeff, 0.98));
+  blade.frustumCulled = false;
+  blade.renderOrder = 15;
+  group.add(blade);
+
+  // Glowing cyan energy edge along the blade
+  const edgeShape = new THREE.Shape();
+  edgeShape.moveTo(0, 0.545);
+  edgeShape.lineTo(0.092, 0.34);
+  edgeShape.lineTo(0.102, -0.23);
+  edgeShape.lineTo(-0.102, -0.23);
+  edgeShape.lineTo(-0.092, 0.34);
+  edgeShape.closePath();
+  const edge = new THREE.Mesh(new THREE.ShapeGeometry(edgeShape), mkMat(0x52e5ff, 0.72, true));
+  edge.frustumCulled = false;
+  edge.renderOrder = 16;
+  group.add(edge);
+
+  // Inner bright fuller streak
+  const fuller = new THREE.Mesh(new THREE.PlaneGeometry(0.026, 0.64), mkMat(0xffffff, 0.85, true));
+  fuller.position.set(0, 0.14, 0.025);
+  fuller.frustumCulled = false;
+  fuller.renderOrder = 17;
+  group.add(fuller);
+
+  // Winged crossguard
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.055, 0.065), mkMat(0x283448, 0.98));
+  guard.position.set(0, -0.23, 0);
+  guard.frustumCulled = false;
+  guard.renderOrder = 15;
+  group.add(guard);
+
+  const guardTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.022, 0.075), mkMat(0x74eaff, 0.9, true));
+  guardTrim.position.set(0, -0.23, 0);
+  guardTrim.frustumCulled = false;
+  guardTrim.renderOrder = 16;
+  group.add(guardTrim);
+
+  // Glowing gem in guard center
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), mkMat(0xaaf4ff, 0.95, true));
+  gem.position.set(0, -0.23, 0.04);
+  gem.frustumCulled = false;
+  gem.renderOrder = 17;
+  group.add(gem);
+
+  // Hilt / grip
+  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.026, 0.22, 10), mkMat(0x1f2836, 0.98));
+  hilt.position.set(0, -0.36, 0);
+  hilt.frustumCulled = false;
+  hilt.renderOrder = 15;
+  group.add(hilt);
+
+  // Pommel
+  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), mkMat(0x88e8ff, 0.92));
+  pommel.position.set(0, -0.49, 0);
+  pommel.frustumCulled = false;
+  pommel.renderOrder = 15;
+  group.add(pommel);
+
+  group.userData = { fadeMats };
+  group.frustumCulled = false;
+  return group;
+}
+
 export class SpaceDestruction {
   constructor(app) {
     this.app = app;
@@ -591,16 +721,20 @@ export class SpaceDestruction {
     const exBtn = mkBtn("DETONATE", "rgba(110,32,12,0.92)", "rgba(255,125,50,0.65)", "#ffe3d1");
     exBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerDetonate(); });
 
+    const swBtn = mkBtn("SWORD", "rgba(16,46,84,0.92)", "rgba(95,215,255,0.7)", "#d8f6ff");
+    swBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerSword(); });
+
     const rstBtn = mkBtn("RESET", "rgba(24,36,56,0.92)", "rgba(120,175,255,0.5)", "#d4e8ff");
     rstBtn.addEventListener("click", (e) => { e.stopPropagation(); this.resetAll(); });
 
     const updateUI = () => {
       dsBtn.style.outline = this.activeWeapon === "deathstar" ? "2px solid #fff3a6" : "none";
       exBtn.style.outline = this.activeWeapon === "detonate" ? "2px solid #fff3a6" : "none";
+      swBtn.style.outline = this.activeWeapon === "sword" ? "2px solid #fff3a6" : "none";
     };
     this._updateSpaceWeaponUI = updateUI;
     updateUI();
-    row.append(dsBtn, exBtn, rstBtn);
+    row.append(dsBtn, exBtn, swBtn, rstBtn);
     wrap.appendChild(row);
 
     // Collapsible Phase 6 DEBUG panel with timeline scrub + all tunables
@@ -754,6 +888,8 @@ export class SpaceDestruction {
     if (ev.beamGroup) this.scene.remove(ev.beamGroup);
     if (ev.meltShell) this.scene.remove(ev.meltShell);
     if (ev.sliceDisk) this.scene.remove(ev.sliceDisk);
+    if (ev.swordGroup) this.scene.remove(ev.swordGroup);
+    if (ev.halvesGroup) this.scene.remove(ev.halvesGroup);
     if (ev.target && ev.target.sphere && ev.target.sphere.material) {
       const sm = ev.target.sphere.material;
       if (sm.uniforms && sm.uniforms.uSliceOn) sm.uniforms.uSliceOn.value = 0.0;
@@ -1017,20 +1153,101 @@ export class SpaceDestruction {
       chunks, clouds, nebulaShells,
       debrisData: typeof debrisData !== "undefined" ? debrisData : null,
       toCam, side, upDir, farOffset,
+      swordGroup: null, halvesGroup: null, slashArc: null, slashArcMat: null,
+      halfA: null, halfB: null, halfAMats: [], halfBMats: [],
+      sfxSlash: false,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
       sfxCharge: false, sfxBeam: false, sfxBoom: false,
     };
+    if (mode === "sword") {
+      const sw = buildSwordMesh();
+      sw.frustumCulled = false;
+      this.scene.add(sw);
+      this.activeEvent.swordGroup = sw;
+
+      // Two cleanly sliced hemispheres with glowing molten cut faces
+      const halvesGroup = new THREE.Group();
+      halvesGroup.frustumCulled = false;
+      halvesGroup.visible = false;
+      const pc = target.palette[1] || [0.8, 0.5, 0.3];
+      const baseCol = new THREE.Color(pc[0], pc[1], pc[2]);
+      const cutCol = target.kind === "star" ? new THREE.Color(0xfff4c2) : new THREE.Color(0xff7718);
+
+      const mkHalf = (flip) => {
+        const hg = new THREE.Group();
+        const shellMat = new THREE.MeshBasicMaterial({ color: baseCol.clone(), transparent: true, opacity: 1.0, side: THREE.DoubleSide });
+        const shellGeo = new THREE.SphereGeometry(R, 42, 24, 0, TAU, 0, Math.PI * 0.5);
+        const shell = new THREE.Mesh(shellGeo, shellMat);
+        if (flip) shell.rotation.z = Math.PI;
+        shell.frustumCulled = false;
+        hg.add(shell);
+
+        const capMat = new THREE.MeshBasicMaterial({
+          map: target.kind === "star" ? this._texCyan : this._texGold,
+          color: cutCol.clone(),
+          transparent: true,
+          opacity: 0.96,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const cap = new THREE.Mesh(new THREE.CircleGeometry(R * 0.995, 48), capMat);
+        cap.rotation.x = Math.PI / 2;
+        cap.frustumCulled = false;
+        hg.add(cap);
+        return { group: hg, mats: [shellMat, capMat] };
+      };
+
+      const hA = mkHalf(false);
+      const hB = mkHalf(true);
+      halvesGroup.add(hA.group, hB.group);
+
+      // Slash crescent flash arc
+      const arcMat = new THREE.MeshBasicMaterial({
+        color: 0x8cf4ff,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const arc = new THREE.Mesh(new THREE.RingGeometry(R * 0.45, R * 3.8, 48, 1, -Math.PI * 0.32, Math.PI * 0.64), arcMat);
+      arc.frustumCulled = false;
+      arc.renderOrder = 25;
+      halvesGroup.add(arc);
+
+      this.scene.add(halvesGroup);
+      this.activeEvent.halvesGroup = halvesGroup;
+      this.activeEvent.halfA = hA.group;
+      this.activeEvent.halfB = hB.group;
+      this.activeEvent.halfAMats = hA.mats;
+      this.activeEvent.halfBMats = hB.mats;
+      this.activeEvent.slashArc = arc;
+      this.activeEvent.slashArcMat = arcMat;
+      this.activeEvent.t = 0;
+    }
   }
 
   cycleWeapon() {
-    this.activeWeapon = this.activeWeapon === "deathstar" ? "detonate" : "deathstar";
+    const order = ["deathstar", "detonate", "sword"];
+    const i = order.indexOf(this.activeWeapon);
+    this.activeWeapon = order[(i + 1) % order.length];
     if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
   }
 
   useWeapon() {
     if (this.activeWeapon === "deathstar") this.triggerDeathStar();
+    else if (this.activeWeapon === "sword") this.triggerSword();
     else this.triggerDetonate();
+  }
+
+  triggerSword() {
+    this.activeWeapon = "sword";
+    if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
+    const t = this._resolveTarget();
+    if (!t) return;
+    this._createEvent(t, "sword");
   }
 
   triggerDeathStar() {
@@ -1129,6 +1346,91 @@ export class SpaceDestruction {
     ev.ds.userData.hullMat.uniforms.uGlow.value = cfg.glowIntensity;
 
     // Pure function of event time `ev.t`:
+    if (ev.mode === "sword") {
+      ev.ds.visible = false;
+      ev.beamGroup.visible = false;
+      ev.meltShell.visible = false;
+      ev.sliceDisk.visible = false;
+      ev.crackShell.visible = false;
+      ev.shockShell.visible = false;
+      const tSw = ev.t;
+      const swSize = R * 6.0; // 3x the target's diameter!
+      const sw = ev.swordGroup;
+      const hg = ev.halvesGroup;
+      if (sw && hg) {
+        // Align slash plane to face camera
+        const qCam = this.app.camera.quaternion.clone();
+        hg.position.copy(targetLocal);
+        hg.quaternion.copy(qCam);
+
+        if (tSw < 1.2) {
+          // Phase 1: Giant sword pops up above target & winds back
+          const u = Math.min(1, tSw / 1.2);
+          const pop = 1.0 - Math.pow(1.0 - u, 3.0) + Math.sin(u * Math.PI) * 0.14;
+          ev.target.anchor.visible = true;
+          sw.visible = true;
+          sw.scale.setScalar(swSize * Math.max(0.05, pop));
+          const offset = new THREE.Vector3(0, R * 1.4, 0).applyQuaternion(qCam);
+          sw.position.copy(targetLocal).add(offset);
+          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.35 - u * 0.72)));
+          sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp * Math.min(1, u * 2.5); });
+          hg.visible = false;
+          ev.flashMat.opacity = 0;
+        } else if (tSw < 1.65) {
+          // Phase 2: High-speed downward slice right through the center!
+          if (!ev.sfxSlash && !this.scrubbing) { ev.sfxSlash = true; this.audio.playSlash(); }
+          const u = (tSw - 1.2) / 0.45;
+          const ease = u * u * (3 - 2 * u);
+          sw.visible = true;
+          sw.scale.setScalar(swSize);
+          const yOff = (1.4 - ease * 3.1) * R;
+          const xOff = (-0.6 + ease * 1.2) * R;
+          const offset = new THREE.Vector3(xOff, yOff, 0).applyQuaternion(qCam);
+          sw.position.copy(targetLocal).add(offset);
+          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -1.07 - ease * 1.35)));
+          sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp; });
+          // Flash right as blade crosses center
+          ev.flash.scale.setScalar(R * (1.2 + Math.sin(u * Math.PI) * 3.2));
+          ev.flashMat.opacity = Math.sin(u * Math.PI) * 0.75 * cfg.glowIntensity;
+          // Show slash crescent arc
+          hg.visible = true;
+          ev.halfA.position.set(0, 0, 0);
+          ev.halfB.position.set(0, 0, 0);
+          ev.target.anchor.visible = u < 0.52;
+          ev.slashArcMat.opacity = Math.sin(u * Math.PI) * 0.92;
+          ev.slashArc.rotation.z = -0.5 + ease * 0.9;
+        } else {
+          // Phase 3: Cleanly split halves drift apart & sword vanishes!
+          const sT = tSw - 1.65;
+          ev.target.anchor.visible = false;
+          this.destroyedKeys.add(ev.target.key);
+          hg.visible = true;
+
+          // Sword fades & shrinks away over 0.85s
+          const swFade = Math.max(0, 1.0 - sT / 0.85);
+          sw.visible = swFade > 0.01;
+          if (sw.visible) {
+            sw.scale.setScalar(swSize * (0.7 + swFade * 0.3));
+            sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp * swFade; });
+          }
+
+          ev.slashArcMat.opacity = Math.max(0, 0.85 - sT * 1.6);
+          ev.flashMat.opacity = Math.max(0, 0.4 - sT * 1.2);
+
+          // Both hemispheres separate smoothly along Y and tilt slightly
+          const sep = R * (0.06 + Math.pow(sT, 0.78) * 0.68);
+          ev.halfA.position.set(0, sep, 0);
+          ev.halfB.position.set(0, -sep, 0);
+          ev.halfA.rotation.z = Math.min(0.45, sT * 0.08);
+          ev.halfB.rotation.z = -Math.min(0.45, sT * 0.08);
+
+          const hFade = Math.max(0, 1.0 - Math.max(0, sT - 4.0) / 6.0);
+          ev.halfAMats.forEach((m) => { m.opacity = hFade; });
+          ev.halfBMats.forEach((m) => { m.opacity = hFade; });
+        }
+      }
+      return;
+    }
     if (ev.t < tMelt && ev.mode === "deathstar") {
       ev.ds.visible = true;
       ev.target.anchor.visible = true;
