@@ -354,6 +354,7 @@ export class DestructionSystem {
   }
 
   spawnMeteor(targetDir, sizeMul = 1.0) {
+    if (this.meteors.length >= (this.maxActiveMeteors || 22)) return;
     const up = targetDir.clone().normalize();
     const { right, fwd } = buildBasis(up);
     const gr = this.world._groundRadiusAtDir(up.x, up.y, up.z);
@@ -367,22 +368,13 @@ export class DestructionSystem {
 
     const group = new THREE.Group();
     const rockRad = (2.8 + Math.random() * 2.2) * sizeMul;
-    const rock = new THREE.Mesh(
-      this._sharedMeteorRock,
-      new THREE.MeshStandardMaterial({ color: 0x3b2a22, roughness: 0.9, emissive: 0xff4800, emissiveIntensity: 0.55 })
-    );
+    const rock = new THREE.Mesh(this._sharedMeteorRock, this._sharedMeteorRockMat);
     rock.scale.setScalar(rockRad); group.add(rock);
 
-    const glow = new THREE.Mesh(
-      this._sharedSphere,
-      new THREE.MeshBasicMaterial({ color: 0xff8c1a, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false })
-    );
+    const glow = new THREE.Mesh(this._sharedSphere, this._sharedMeteorGlowMat);
     glow.scale.setScalar(rockRad * 1.45); group.add(glow);
 
-    const tail = new THREE.Mesh(
-      this._sharedMeteorTail,
-      new THREE.MeshBasicMaterial({ color: 0xff5a00, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false })
-    );
+    const tail = new THREE.Mesh(this._sharedMeteorTail, this._sharedMeteorTailMat);
     tail.scale.setScalar(rockRad); tail.position.set(0, rockRad * 5.0, 0);
     group.add(tail);
 
@@ -657,11 +649,32 @@ export class DestructionSystem {
   }
 
   update(dt) {
+    // Cap explosions & track FPS + active meteor count
+    this._fpsAccum = (this._fpsAccum || 0) + dt;
+    this._fpsFrames = (this._fpsFrames || 0) + 1;
+    if (this._fpsAccum >= 0.4) {
+      this._fpsValue = Math.round(this._fpsFrames / this._fpsAccum);
+      this._fpsAccum = 0; this._fpsFrames = 0;
+      if (!this._dbgEl) {
+        const el = document.createElement("div");
+        el.id = "meteor-dbg-readout";
+        el.style.cssText = "position:fixed;top:12px;left:12px;z-index:45;padding:4px 8px;border-radius:6px;background:rgba(7,11,18,0.72);border:1px solid rgba(120,190,255,0.28);color:#b7dfff;font:600 10px/1 'Inter',monospace;pointer-events:none;";
+        document.body.appendChild(el);
+        this._dbgEl = el;
+      }
+      if (this._dbgEl) {
+        this._dbgEl.textContent = `FPS ${this._fpsValue} · Meteors ${this.meteors.length}/${this.maxActiveMeteors || 22}`;
+      }
+    }
+    while (this.explosions && this.explosions.length > (this.maxActiveExplosions || 10)) {
+      const oldEx = this.explosions.shift();
+      if (oldEx && oldEx.group) this.scene.remove(oldEx.group);
+    }
     // Continuous high-intensity meteor shower across a wide sky!
     if (this.meteorRain) {
       this._rainTimer -= dt;
       if (this._rainTimer <= 0) {
-        this._rainTimer = 0.08 + Math.random() * 0.09;
+        this._rainTimer = 0.11 + Math.random() * 0.10;
         const { right, fwd } = buildBasis(this.world.up);
         const count = Math.random() < 0.45 ? 2 : 1;
         for (let k = 0; k < count; k++) {
@@ -887,6 +900,7 @@ export class DestructionSystem {
     for (const c of this.charges) this.scene.remove(c.group);
     for (const e of this.explosions) this.scene.remove(e.group);
     this.meteors.length = 0;
+    if (this._dbgEl) { this._dbgEl.remove(); this._dbgEl = null; }
     this.charges.length = 0;
     this.explosions.length = 0;
     this._starTex.dispose();

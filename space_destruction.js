@@ -132,7 +132,7 @@ class DestructionAudio {
     osc.frequency.setValueAtTime(140, now);
     osc.frequency.exponentialRampToValueAtTime(1420, now + dur);
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.06, now + dur * 0.85);
+    g.gain.linearRampToValueAtTime(0.24, now + dur * 0.85);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.15);
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass"; lp.frequency.value = 1800;
@@ -148,13 +148,17 @@ class DestructionAudio {
     osc.frequency.setValueAtTime(92, now);
     osc.frequency.linearRampToValueAtTime(68, now + dur);
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.09, now + 0.15);
-    g.gain.linearRampToValueAtTime(0.07, now + dur * 0.85);
+    g.gain.linearRampToValueAtTime(0.32, now + 0.15);
+    g.gain.linearRampToValueAtTime(0.28, now + dur * 0.85);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     osc.connect(g); g.connect(ctx.destination);
     osc.start(now); osc.stop(now + dur + 0.1);
   }
   playBoom() {
+    if (window.__stellarAudio && window.__stellarAudio.playMassiveDetonation) {
+      window.__stellarAudio.playMassiveDetonation(1.25);
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -183,6 +187,10 @@ class DestructionAudio {
     src.start(now);
   }
   playSlash() {
+    if (window.__stellarAudio && window.__stellarAudio.playSwordSlash) {
+      window.__stellarAudio.playSwordSlash();
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     // Metallic high-speed whoosh
