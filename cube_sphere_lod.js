@@ -425,9 +425,16 @@ export class CubeSphereLOD {
         const { key, gen, positions, normals, colors, indices } = e.data;
         if (gen !== undefined && gen !== this._gen) return;
         this.inFlight.delete(key);
-        this._storeCache(key, { positions, normals, colors, indices });
-        if (this._desiredKeys && this._desiredKeys.has(key) && !this.meshes.has(key)) {
-          this._mountMesh(key, this.cache.get(key));
+        const data = { positions, normals, colors, indices };
+        this._storeCache(key, data);
+        if (this._desiredKeys && this._desiredKeys.has(key)) {
+          const prev = this.meshes.get(key);
+          if (prev) {
+            this.group.remove(prev);
+            prev.geometry.dispose();
+            this.meshes.delete(key);
+          }
+          this._mountMesh(key, data);
         }
       };
     }
@@ -517,7 +524,52 @@ export class CubeSphereLOD {
     this.meshes.clear();
     this.cache.clear();
     this.inFlight.clear();
-    this.warmImmediate(camLocalPos, 18);
+    this.warmImmediate(camLocalPos, 4);
+  }
+
+  /**
+   * Non-blocking crater rebuild: keeps unaffected chunks intact and re-dispatches
+   * only chunks overlapping the blast crater to the background Web Worker.
+   * Zero main-thread freeze and zero empty-sky holes!
+   */
+  rebuildNear(camLocalPos, dirX, dirY, dirZ, blastRad) {
+    if (!this.worker) {
+      this.rebuildAll(camLocalPos);
+      return;
+    }
+    this._gen++;
+    this.inFlight.clear();
+    const desired = this._collectDesired(camLocalPos);
+    this._desiredKeys = new Set(desired.keys());
+    const affectAng = blastRad * 2.25;
+
+    // Clear stale cache only for affected chunks (and queue them in worker)
+    const toQueue = [];
+    for (const [key, info] of desired.entries()) {
+      const um = 0.5 * (info.u0 + info.u1);
+      const vm = 0.5 * (info.v0 + info.v1);
+      const b = FACE_BASIS[info.face];
+      let cx = b.n[0] + um * b.u[0] + vm * b.v[0];
+      let cy = b.n[1] + um * b.u[1] + vm * b.v[1];
+      let cz = b.n[2] + um * b.u[2] + vm * b.v[2];
+      const cl = Math.hypot(cx, cy, cz) || 1;
+      cx /= cl; cy /= cl; cz /= cl;
+      const chunkAng = Math.max(0.08, (info.u1 - info.u0) * 0.85);
+      const dot = cx * dirX + cy * dirY + cz * dirZ;
+      if (dot >= Math.cos(Math.min(Math.PI, affectAng + chunkAng))) {
+        this.cache.delete(key);
+        toQueue.push([key, info]);
+      }
+    }
+    toQueue.sort((a, b) => a[1].dist - b[1].dist);
+    for (const [key, info] of toQueue) {
+      const skirtDepth = Math.max(8.0, (info.u1 - info.u0) * this.radius * 0.045);
+      this.inFlight.add(key);
+      this.worker.postMessage({
+        key, gen: this._gen, cfg: this.cfg, pal: this.pal, radius: this.radius, heightScale: this.heightScale,
+        face: info.face, u0: info.u0, v0: info.v0, u1: info.u1, v1: info.v1, seg: this.seg, skirtDepth,
+      });
+    }
   }
 
   update(camLocalPos) {

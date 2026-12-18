@@ -159,6 +159,9 @@ export class DestructionSystem {
     this._sharedSpikePlane.translate(0, 0.5, 0);
     this._sharedCyl = new THREE.CylinderGeometry(0.45, 0.55, 1.0, 12);
     this._sharedCyl.translate(0, 0.5, 0);
+    this._sharedMeteorRock = new THREE.DodecahedronGeometry(1, 0);
+    this._sharedMeteorTail = new THREE.ConeGeometry(1.25, 10, 6);
+    this._sharedTendrils = [0, 1, 2, 3, 4].map((i) => makeSmokeTendrilGeo(i * 1.7 + 1.0, 1.0));
   }
 
   setWeapon(id) {
@@ -240,22 +243,22 @@ export class DestructionSystem {
     const group = new THREE.Group();
     const rockRad = (2.8 + Math.random() * 2.2) * sizeMul;
     const rock = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(rockRad, 1),
+      this._sharedMeteorRock,
       new THREE.MeshStandardMaterial({ color: 0x3b2a22, roughness: 0.9, emissive: 0xff4800, emissiveIntensity: 0.55 })
     );
-    group.add(rock);
+    rock.scale.setScalar(rockRad); group.add(rock);
 
     const glow = new THREE.Mesh(
-      new THREE.SphereGeometry(rockRad * 1.45, 10, 8),
+      this._sharedSphere,
       new THREE.MeshBasicMaterial({ color: 0xff8c1a, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false })
     );
-    group.add(glow);
+    glow.scale.setScalar(rockRad * 1.45); group.add(glow);
 
     const tail = new THREE.Mesh(
-      new THREE.ConeGeometry(rockRad * 1.3, rockRad * 11, 8),
+      this._sharedMeteorTail,
       new THREE.MeshBasicMaterial({ color: 0xff5a00, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false })
     );
-    tail.position.set(0, rockRad * 5.2, 0);
+    tail.scale.setScalar(rockRad); tail.position.set(0, rockRad * 5.0, 0);
     group.add(tail);
 
     group.position.copy(startPos);
@@ -342,7 +345,11 @@ export class DestructionSystem {
       this.world.syncOceanBlasts();
     }
     if (!cfg.isGas) {
-      this.world.lod.rebuildAll(this.world.pos);
+      if (this.world.lod.rebuildNear) {
+        this.world.lod.rebuildNear(this.world.pos, up.x, up.y, up.z, def.craterR * scaleMul);
+      } else {
+        this.world.lod.rebuildAll(this.world.pos);
+      }
     }
   }
 
@@ -376,7 +383,7 @@ export class DestructionSystem {
 
     // 3. Sharp radial flame spikes/wedges shooting outward (signature look of image_3f3ea4.jpg!)
     const spikes = [];
-    const spikeCount = def.isNuke ? 22 : 16;
+    const spikeCount = def.isNuke ? 16 : 10;
     for (let i = 0; i < spikeCount; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this._spikeTex,
@@ -398,7 +405,7 @@ export class DestructionSystem {
 
     // 4. Vivid orange-red billowing fire lobes
     const fireLobes = [];
-    const lobeCount = def.isNuke ? 16 : 12;
+    const lobeCount = def.isNuke ? 12 : 8;
     for (let i = 0; i < lobeCount; i++) {
       const isYellow = i % 3 === 0;
       const mat = new THREE.MeshBasicMaterial({
@@ -419,7 +426,7 @@ export class DestructionSystem {
 
     // 5. Thick charcoal & dark-grey layered smoke puff clouds around base & sides
     const smokePuffs = [];
-    const puffCount = def.isNuke ? 22 : 16;
+    const puffCount = def.isNuke ? 14 : 9;
     for (let i = 0; i < puffCount; i++) {
       const shade = i % 3 === 0 ? 0x262626 : (i % 2 === 0 ? 0x3b3b3b : 0x525252);
       const mat = new THREE.MeshBasicMaterial({
@@ -443,11 +450,11 @@ export class DestructionSystem {
 
     // 6. Twisting dark ink smoke tendrils curling upward (image_3f3ea4.jpg!)
     const tendrils = [];
-    const tendrilCount = def.isNuke ? 7 : 5;
+    const tendrilCount = def.isNuke ? 5 : 3;
     for (let i = 0; i < tendrilCount; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.88 });
-      const mesh = new THREE.Mesh(makeSmokeTendrilGeo(i + Math.random() * 10, S), mat);
-      mesh.scale.setScalar(0.15);
+      const mesh = new THREE.Mesh(this._sharedTendrils[i % this._sharedTendrils.length], mat); mesh.rotation.y = i * 1.35 + Math.random() * 0.5;
+      mesh.scale.setScalar(S * 0.15);
       group.add(mesh);
       tendrils.push({ mesh, mat });
     }
@@ -608,7 +615,7 @@ export class DestructionSystem {
 
       // Twisting black ink tendrils
       for (const tr of e.tendrils) {
-        tr.mesh.scale.setScalar(0.25 + Math.min(1.0, e.age / 1.2) * 1.05);
+        tr.mesh.scale.setScalar(e.S * (0.25 + Math.min(1.0, e.age / 1.2) * 1.05));
         tr.mat.opacity = Math.max(0, 0.88 * (1.0 - Math.pow(t, 1.4)));
       }
 
@@ -676,5 +683,8 @@ export class DestructionSystem {
     this._sharedRing.dispose();
     this._sharedSpikePlane.dispose();
     this._sharedCyl.dispose();
+    this._sharedMeteorRock.dispose();
+    this._sharedMeteorTail.dispose();
+    this._sharedTendrils.forEach((g) => g.dispose());
   }
 }
