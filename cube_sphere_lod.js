@@ -294,7 +294,7 @@ function createChunkWorker() {
         }
         const ridgeNorm = rn > 0 ? rs / rn : 0;
         let h = plainsH * (1 - hm) + (plainsH * 0.45 + billowH) * hm;
-        h = h * (1 - mm) + (billowH * 0.35 + ridgeNorm * cfg.mountainAmp) * mm;
+        if (cfg.mountainAmp > 0.001) h = h * (1 - mm) + (billowH * 0.35 + ridgeNorm * cfg.mountainAmp) * mm; if (cfg.kind === 'ice') { const ck = Math.abs(fbm3DSigned(px * 9.5, py * 9.5, pz * 9.5, cfg.seed + 733, 2, 2, 0.5)); if (ck < 0.07) h -= (0.07 - ck) * 2.1; h += ridgeNorm * 0.24; }
         const cr = sampleCraters3D(cfg, dx, dy, dz, vs);
         h += cr.delta;
         return { height: h + cfg.baseOffset, craterFloor: cr.floorMask, craterRim: cr.rimMask, ridgeMask: clamp01(ridgeNorm * mm * 1.3), mountainMask: mm, valleyAO: clamp01((0.12 - h) * 1.4 + cr.floorMask * 0.65) };

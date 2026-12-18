@@ -314,10 +314,15 @@ export class SurfaceWorld {
     if (!this.isGas) this._buildInstancedRocks();
     if (!this.isGas) this._buildCaves();
     if (this.isEarth) this._buildEarthTrees();
+    if (this.isGas) this._buildGasCloudDeck();
     if (profile.rings) this._buildSkyRings(profile.rings);
 
     const h0 = this.sampleHeight(0, 0);
     this.pos.set(0, Math.max(h0, this.oceanY + 1.0) + this.eyeHeight + 0.4, 0);
+    if (this._gasCloudTex) {
+      this._gasCloudTex.offset.x = (this._gasCloudTex.offset.x + dt * 0.018) % 1.0;
+      this._gasCloudTex.offset.y = (this._gasCloudTex.offset.y + dt * 0.007) % 1.0;
+    }
     this._syncCamera();
   }
 
@@ -361,7 +366,7 @@ export class SurfaceWorld {
       const zenith = new THREE.Color(ac[0] * (this.isGas ? 0.42 : 0.28), ac[1] * (this.isGas ? 0.42 : 0.32), ac[2] * (this.isGas ? 0.48 : 0.44));
 
       this.scene.background = horizon.clone();
-      const fogDensity = this.isGas ? 0.022 : 0.0032;
+      const fogDensity = this.isGas ? 0.011 : 0.0032;
       this.scene.fog = new THREE.FogExp2(horizon.getHex(), fogDensity);
 
       const skyGeo = new THREE.SphereGeometry(1400, 32, 20);
@@ -423,6 +428,43 @@ export class SurfaceWorld {
     sunLight.position.copy(sunDir).multiplyScalar(220);
     this.scene.add(sunLight);
     this.scene.add(new THREE.AmbientLight(this.hasAtmosphere ? 0x6b7c99 : 0x242c3a, this.hasAtmosphere ? 0.50 : 0.35));
+  }
+
+  _buildGasCloudDeck() {
+    // High drifting storm cloud ceiling overhead for gas giants
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 256;
+    const ctx = c.getContext("2d");
+    const rng = mulberry32(this.seed + 606);
+    ctx.clearRect(0, 0, 256, 256);
+    for (let i = 0; i < 48; i++) {
+      const x = rng() * 256, y = rng() * 256, r = 24 + rng() * 54;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      const col = this.pal[i % 2 === 0 ? 2 : 3];
+      const rgb = `${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)}`;
+      g.addColorStop(0, `rgba(${rgb},0.30)`);
+      g.addColorStop(1, `rgba(${rgb},0.0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    this._gasCloudTex = tex;
+
+    const geo = new THREE.PlaneGeometry(900, 900);
+    geo.rotateX(Math.PI * 0.5);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+    const deck = new THREE.Mesh(geo, mat);
+    deck.position.y = 62;
+    this.scene.add(deck);
   }
 
   _buildSkyRings(rings) {

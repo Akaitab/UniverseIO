@@ -145,24 +145,97 @@ export function createTerrainConfig(profile) {
   const isMercury = Boolean(profile.name === "Mercury" && seed === 1011);
   const rng = mulberry32(seed + 7777);
 
-  // 40% deterministic chance for non-gas planets to be very hilly
-  const isVeryHilly = !isGas && rng() < 0.40;
+  // Deterministic terrain archetype so every planet has distinct personality
+  // (not every world has mountains!)
+  const archRoll = rng();
+  let archetype = "rolling_hills";
+  if (isGas) {
+    archetype = "gas_storm";
+  } else if (isMoon || isMercury) {
+    archetype = "cratered_plains";
+  } else if (isEarth) {
+    archetype = "oceanic_mixed";
+  } else if (kind === "ice") {
+    archetype = "glacial_ridges";
+  } else {
+    if (archRoll < 0.20) archetype = "flat_plains";
+    else if (archRoll < 0.45) archetype = "cratered_plains";
+    else if (archRoll < 0.75) archetype = "rolling_hills";
+    else archetype = "mountainous";
+  }
 
-  // Base crater density (generally high on solid/airless worlds, extreme on Moon & Mercury)
+  const isVeryHilly = archetype === "rolling_hills" || archetype === "mountainous" || archetype === "glacial_ridges";
+
+  // Base crater density (Moon, Mercury, and cratered_plains are packed with small/medium/big craters)
   let craterDensity = 0.0;
   if (!isGas) {
     if (isMoon) craterDensity = 1.0;
-    else if (isMercury) craterDensity = 0.92;
+    else if (isMercury) craterDensity = 0.94;
     else if (isEarth) craterDensity = 0.05;
+    else if (archetype === "cratered_plains") craterDensity = 0.85 + rng() * 0.15;
+    else if (archetype === "flat_plains") craterDensity = 0.25 + rng() * 0.45;
+    else if (archetype === "glacial_ridges") craterDensity = 0.18 + rng() * 0.30;
     else {
-      const base = profile.craterDensity ?? 0.55;
-      craterDensity = clamp01(Math.max(base, 0.32 + rng() * 0.65));
+      const base = profile.craterDensity ?? 0.45;
+      craterDensity = clamp01(Math.max(base, 0.28 + rng() * 0.62));
     }
+  }
+
+  // Per-archetype amplitude & mask shaping
+  let surfaceAmp = 72.0;
+  let plainsAmp = 0.08;
+  let highlandAmp = 0.26;
+  let mountainAmp = 0.0;
+  let highlandEdge0 = -0.15, highlandEdge1 = 0.18;
+  let mountainEdge0 = 0.95, mountainEdge1 = 1.20; // disabled by default unless mountainous!
+
+  if (archetype === "gas_storm") {
+    surfaceAmp = 34.0; // bold billowing cloud canyons & storm swells
+  } else if (archetype === "flat_plains") {
+    surfaceAmp = 44.0;
+    plainsAmp = 0.09;
+    highlandAmp = 0.06;
+    mountainAmp = 0.0;
+  } else if (archetype === "cratered_plains") {
+    surfaceAmp = 64.0;
+    plainsAmp = 0.08;
+    highlandAmp = 0.14;
+    mountainAmp = 0.0; // NO mountains on Moon / Mercury / cratered worlds — pure craters!
+    highlandEdge0 = -0.20; highlandEdge1 = 0.25;
+  } else if (archetype === "rolling_hills") {
+    surfaceAmp = 82.0;
+    plainsAmp = 0.12;
+    highlandAmp = 0.48;
+    mountainAmp = 0.0; // soft rolling billow hills & craters, no jagged peaks
+    highlandEdge0 = -0.35; highlandEdge1 = 0.05;
+  } else if (archetype === "glacial_ridges") {
+    surfaceAmp = 96.0;
+    plainsAmp = 0.10;
+    highlandAmp = 0.38;
+    mountainAmp = 0.92;
+    highlandEdge0 = -0.28; highlandEdge1 = 0.08;
+    mountainEdge0 = -0.02; mountainEdge1 = 0.26;
+  } else if (archetype === "oceanic_mixed") {
+    surfaceAmp = 92.0;
+    plainsAmp = 0.09;
+    highlandAmp = 0.34;
+    mountainAmp = 1.05;
+    highlandEdge0 = -0.18; highlandEdge1 = 0.12;
+    mountainEdge0 = 0.04; mountainEdge1 = 0.28;
+  } else {
+    // mountainous
+    surfaceAmp = 126.0;
+    plainsAmp = 0.12;
+    highlandAmp = 0.48;
+    mountainAmp = 1.25;
+    highlandEdge0 = -0.32; highlandEdge1 = 0.02;
+    mountainEdge0 = -0.06; mountainEdge1 = 0.20;
   }
 
   return {
     seed,
     kind,
+    archetype,
     isGas,
     isEarth,
     isMoon,
@@ -172,63 +245,62 @@ export function createTerrainConfig(profile) {
     // Orbit displacement scale (normalized fraction of planet radius)
     orbitAmp: isGas ? 0.0 : (profile.terrainAmp ?? (kind === "oceanic" ? 0.026 : 0.036)),
     // Ground-view vertical scale in meters when walking on the surface
-    surfaceAmp: isGas ? 9.0 : (isVeryHilly ? 128.0 : 92.0),
-    // Angular radius (radians on unit sphere) mapped across walking patch so
-    // mountains, rolling hills, plains, and multiple craters are visible from spawn
-    surfacePatchRadiusRad: isGas ? 0.16 : 0.62,
+    surfaceAmp,
+    // Angular radius (radians on unit sphere) mapped across walking patch
+    surfacePatchRadiusRad: isGas ? 0.32 : 0.62,
 
     // Phase 1: Fractal noise & layers
     lacunarity: 2.0,
     gain: 0.5,
     warpFreq: 1.85 + rng() * 0.85,
-    warpAmp: isGas ? 0.25 : (0.36 + rng() * 0.14),
+    warpAmp: isGas ? 0.42 : (0.36 + rng() * 0.14),
 
     // Region masks tuned to signed fBm distribution (~[-0.45, +0.45])
     maskFreq: 2.2 + rng() * 0.8,
-    highlandEdge0: isVeryHilly ? -0.32 : -0.18,
-    highlandEdge1: isVeryHilly ? 0.02 : 0.12,
-    mountainEdge0: isVeryHilly ? -0.06 : 0.04,
-    mountainEdge1: isVeryHilly ? 0.20 : 0.28,
+    highlandEdge0,
+    highlandEdge1,
+    mountainEdge0,
+    mountainEdge1,
 
     plainsFreq: 4.0 + rng() * 1.4,
     billowFreq: 3.4 + rng() * 1.2,
-    ridgeFreq: 4.2 + rng() * 1.6,
+    ridgeFreq: kind === "ice" ? (5.2 + rng() * 1.8) : (4.2 + rng() * 1.6),
     detailFreq: 18.0 + rng() * 6.0,
 
-    plainsAmp: isVeryHilly ? 0.14 : 0.09,
-    plainsDetailAmp: 0.04,
-    highlandAmp: isVeryHilly ? 0.52 : 0.34,
-    mountainAmp: isVeryHilly ? 1.25 : 1.05,
+    plainsAmp,
+    plainsDetailAmp: archetype === "flat_plains" ? 0.055 : 0.04,
+    highlandAmp,
+    mountainAmp,
 
     billowOctaves: 4,
     ridgeOctaves: 5,
     detailOctaves: 3,
 
     erosionK: 0.70 + rng() * 0.60,
-    // Oceanic worlds (like Earth) get positive offset so continents rise clearly above sea level
+    // Oceanic worlds (like Earth) sit so continents & coasts both show nicely
     baseOffset: kind === "oceanic" ? -0.08 : 0.0,
 
     // Phase 2: Multi-scale 3x3x3 grid craters (dimensionless on unit sphere)
     craterDensity,
-    craterBlendK: 0.05,        // smooth blend width for overlapping craters
-    craterDepthRatioMin: 0.12,
-    craterDepthRatioMax: 0.20,
-    craterHeightScale: 6.8,    // bold unmistakable Barringer-style bowls
-    craterRimWidth: 0.15,      // exp(-((d - 1) / 0.15)^2)
-    craterEjectaFactor: 0.40,  // rimH * 0.4 * d^-3
-    craterPeakWidth: 0.12,     // exp(-(d / 0.12)^2)
-    craterLargeThreshold: 0.075, // radius above which central peak spawns
+    craterBlendK: 0.05,
+    craterDepthRatioMin: archetype === "cratered_plains" ? 0.14 : 0.12,
+    craterDepthRatioMax: archetype === "cratered_plains" ? 0.22 : 0.20,
+    craterHeightScale: archetype === "cratered_plains" ? 8.2 : 6.8,
+    craterRimWidth: 0.15,
+    craterEjectaFactor: 0.40,
+    craterPeakWidth: 0.12,
+    craterLargeThreshold: 0.075,
     craterScales: isGas ? [] : [
       // Large basins / massive Barringer-style craters
-      { gridFreq: 3.0,  spawnProb: craterDensity * 0.55, minRadFrac: 0.26, maxRadFrac: 0.52, seedOff: 3101 },
+      { gridFreq: 3.0,  spawnProb: craterDensity * 0.58, minRadFrac: 0.26, maxRadFrac: 0.52, seedOff: 3101 },
       // Medium craters
-      { gridFreq: 7.5,  spawnProb: craterDensity * 0.72, minRadFrac: 0.24, maxRadFrac: 0.48, seedOff: 4201 },
-      // Small dense craters (lots on Moon & Mercury)
-      { gridFreq: 16.0, spawnProb: craterDensity * 0.88, minRadFrac: 0.22, maxRadFrac: 0.44, seedOff: 5301 },
+      { gridFreq: 7.5,  spawnProb: craterDensity * 0.75, minRadFrac: 0.24, maxRadFrac: 0.48, seedOff: 4201 },
+      // Small dense craters (lots on Moon, Mercury & cratered_plains)
+      { gridFreq: 16.0, spawnProb: craterDensity * 0.90, minRadFrac: 0.22, maxRadFrac: 0.44, seedOff: 5301 },
     ],
 
     // Phase 3: Rock instancing density per terrain type
-    rockDensity: isGas ? 0.0 : (kind === "oceanic" ? 0.42 : (kind === "ice" ? 0.55 : 0.90)),
+    rockDensity: isGas ? 0.0 : (kind === "oceanic" ? 0.42 : (kind === "ice" ? 0.62 : 0.90)),
 
     // Phase 4: Color variation patch frequency & AO strength
     colorPatchFreq: 2.2 + rng() * 1.4,
@@ -366,10 +438,16 @@ export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
   const dz = nz / len;
 
   if (cfg.isGas) {
-    const wx = fbm3DSigned(dx * cfg.warpFreq + 1.7, dy * cfg.warpFreq + 9.2, dz * cfg.warpFreq + 3.1, cfg.seed + 211, 2);
-    const wz = fbm3DSigned(dx * cfg.warpFreq + 4.1, dy * cfg.warpFreq + 6.5, dz * cfg.warpFreq + 1.3, cfg.seed + 419, 2);
-    const h = fbm3DSigned((dx + wx * 0.22) * 3.2, dy * 3.2, (dz + wz * 0.22) * 3.2, cfg.seed + 71, 3) * 0.55;
-    return { height: h, craterFloor: 0.0, craterRim: 0.0, ridgeMask: 0.0, mountainMask: 0.0, valleyAO: 0.0 };
+    // Dramatic swirling storm bands + billowing anvil cloud domes + deep vortex troughs
+    const wf = cfg.warpFreq;
+    const wx = fbm3DSigned(dx * wf + 1.7, dy * wf + 9.2, dz * wf + 3.1, cfg.seed + 211, 3);
+    const wz = fbm3DSigned(dx * wf + 4.1, dy * wf + 6.5, dz * wf + 1.3, cfg.seed + 419, 3);
+    const band = Math.sin((dz + wz * 0.35) * 10.5 + wx * 2.4) * 0.32;
+    const billows = Math.abs(fbm3DSigned((dx + wx * 0.38) * 4.5, dy * 4.5, (dz + wz * 0.38) * 4.5, cfg.seed + 71, 4)) * 1.15;
+    const gusts = fbm3DSigned((dx + wz * 0.25) * 12.0, dy * 12.0, (dz + wx * 0.25) * 12.0, cfg.seed + 911, 2) * 0.22;
+    const h = band + billows + gusts - 0.35;
+    const stormAO = clamp01(0.35 - h * 0.85);
+    return { height: h, craterFloor: 0.0, craterRim: 0.0, ridgeMask: clamp01(billows * 0.8), mountainMask: 0.0, valleyAO: stormAO };
   }
 
   // Max frequency resolvable without shimmering (Nyquist guard for Phase 5)
@@ -454,7 +532,17 @@ export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
   // Blend terrain layers smoothly by region masks
   let h = plainsH;
   h = h * (1.0 - highlandMask) + (plainsH * 0.45 + billowH) * highlandMask;
-  h = h * (1.0 - mountainMask) + (billowH * 0.35 + ridgeH) * mountainMask;
+  if (cfg.mountainAmp > 0.001) {
+    h = h * (1.0 - mountainMask) + (billowH * 0.35 + ridgeH) * mountainMask;
+  }
+  // Ice worlds get dramatic fractured crevasses & jagged pressure ridges
+  if (cfg.kind === "ice") {
+    const crack = Math.abs(fbm3DSigned(px * 9.5, py * 9.5, pz * 9.5, cfg.seed + 733, 2));
+    if (crack < 0.07) {
+      h -= (0.07 - crack) * 2.1; // sharp glacial crevasse
+    }
+    h += ridgeNorm * 0.24; // crisp serac spines
+  }
 
   // --- Phase 2: Multi-scale 3x3x3 grid craters (clamped by vertex spacing) ---
   const craterRes = sampleCraters3D(cfg, dx, dy, dz, vertexSpacing);
@@ -487,7 +575,14 @@ export function sampleTerrainHeight(cfg, nx, ny, nz, vertexSpacing = 0.0) {
 export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
   const h = info.height;
   if (cfg.isGas) {
-    return lerpRgb(pal[1], pal[3], clamp01(h + 0.5));
+    const t = clamp01(h * 0.95 + 0.52);
+    const bandRgb = t < 0.35
+      ? lerpRgb(pal[0], pal[1], t / 0.35)
+      : (t < 0.72 ? lerpRgb(pal[1], pal[2], (t - 0.35) / 0.37) : lerpRgb(pal[2], pal[3], (t - 0.72) / 0.28));
+    const swirl = fbm3DSigned(nx * 5.0, ny * 5.0, nz * 5.0, cfg.seed + 619, 2);
+    const tinted = lerpRgb(bandRgb, swirl > 0 ? pal[3] : pal[0], Math.abs(swirl) * 0.24);
+    const ao = 1.0 - info.valleyAO * 0.36;
+    return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
   }
 
   const t = clamp01((h + 0.16) / 0.92);
@@ -507,6 +602,19 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     rgb = t < 0.45 ? lerpRgb(pal[0], pal[1], t / 0.45) : lerpRgb(pal[1], pal[2], (t - 0.45) / 0.55);
     const crack = Math.abs(fbm3DSigned(nx * 14.0, ny * 14.0, nz * 14.0, cfg.seed + 411, 2));
     if (crack < 0.08 && h < 0.08) rgb = lerpRgb(rgb, pal[3], 0.85);
+  } else if (cfg.kind === "ice") {
+    // Glacial personality: deep cobalt/teal crevasses -> translucent ice shelves -> frost ridges
+    const t = clamp01((h + 0.14) / 0.85);
+    rgb = t < 0.35
+      ? lerpRgb(pal[0], pal[1], t / 0.35)
+      : (t < 0.72 ? lerpRgb(pal[1], pal[2], (t - 0.35) / 0.37) : lerpRgb(pal[2], pal[3], (t - 0.72) / 0.28));
+    if (slope > 0.14) rgb = lerpRgb(rgb, pal[0], clamp01((slope - 0.14) * 2.8) * 0.78);
+    // Sharp white frost along jagged pressure ridges
+    const frost = clamp01(info.ridgeMask * 0.75 + info.craterRim * 0.5);
+    if (frost > 0.01) rgb = lerpRgb(rgb, [0.95, 0.98, 1.0], frost * 0.58);
+    // Pressure cracks
+    const crack = Math.abs(fbm3DSigned(nx * 16.0, ny * 16.0, nz * 16.0, cfg.seed + 733, 2));
+    if (crack < 0.055) rgb = lerpRgb(rgb, [0.06, 0.16, 0.30], 0.65);
   } else {
     // Dust/sand on flat areas -> midrock -> bright ridge tops
     rgb = t < 0.38
