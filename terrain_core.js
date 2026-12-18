@@ -259,8 +259,8 @@ export function createTerrainConfig(profile) {
     mountainSlopeFactor,
 
     // PART A.2: Smooth-abs rounded ridged parameters
-    ridgeSmoothEps: 0.02, // sqrt(n*n + 0.02)
-    ridgePower: 1.3,
+    ridgeSmoothEps: 0.004, // crisp pointy alpine crests
+    ridgePower: 1.75,
     ridgeWeightCap: 0.8,
 
     // PART A.3: Analytic derivative fake erosion
@@ -296,16 +296,25 @@ export function createTerrainConfig(profile) {
     // Sea-level offset in radians (Earth: balanced green continents + blue oceans)
     baseOffset: kind === "oceanic" ? -0.004 : 0.0,
 
-    // PART B: Realistic Mars-style simple & complex craters (BIG craters first!)
+    // PART B: Realistic sharp craters (Moon/Mercury packed with MANY small craters, no giant ones!)
     craterDensity,
-    craterBlendK: 0.012,
-    craterTransitionRadius: 0.048, // ~25% up size range -> simple vs complex
-    craterScales: isGas ? [] : [
-      // Processed BIG FIRST so smaller craters naturally cut into old crater floors & rims!
-      { gridFreq: 3.2,  spawnProb: craterDensity * 0.55, minRadFrac: 0.26, maxRadFrac: 0.48, seedOff: 3101 },
-      { gridFreq: 7.5,  spawnProb: craterDensity * 0.72, minRadFrac: 0.24, maxRadFrac: 0.44, seedOff: 4201 },
-      { gridFreq: 16.0, spawnProb: craterDensity * 0.88, minRadFrac: 0.22, maxRadFrac: 0.42, seedOff: 5301 },
-    ],
+    craterBlendK: 0.004, // crisp overlapping rims instead of curvy mushy blends
+    craterTransitionRadius: (isMoon || isMercury) ? 0.065 : 0.048,
+    craterScales: isGas ? [] : (
+      (isMoon || isMercury)
+        ? [
+            // Moon/Mercury: dense sea of small crisp craters (plus occasional medium ones)
+            { gridFreq: 10.0, spawnProb: craterDensity * 0.68, minRadFrac: 0.16, maxRadFrac: 0.30, seedOff: 3101 },
+            { gridFreq: 19.0, spawnProb: craterDensity * 0.88, minRadFrac: 0.18, maxRadFrac: 0.36, seedOff: 4201 },
+            { gridFreq: 32.0, spawnProb: craterDensity * 0.94, minRadFrac: 0.20, maxRadFrac: 0.38, seedOff: 5301 },
+          ]
+        : [
+            // Rocky/Mars/Earth: crisp medium & dense small craters (big first)
+            { gridFreq: 5.5,  spawnProb: craterDensity * 0.48, minRadFrac: 0.22, maxRadFrac: 0.40, seedOff: 3101 },
+            { gridFreq: 13.0, spawnProb: craterDensity * 0.76, minRadFrac: 0.20, maxRadFrac: 0.38, seedOff: 4201 },
+            { gridFreq: 26.0, spawnProb: craterDensity * 0.90, minRadFrac: 0.20, maxRadFrac: 0.38, seedOff: 5301 },
+          ]
+    ),
 
     // Phase 3: Instanced rocks
     rockDensity: isGas ? 0.0 : (kind === "oceanic" ? 0.42 : (kind === "ice" ? 0.60 : 0.90)),
@@ -441,7 +450,7 @@ export function sampleCraters3D(cfg, dx, dy, dz, minRadius = 0.0) {
               }
             } else {
               // Simple bowl crater: parabolic floor + sharp rim
-              localBowl = -depth * (1.0 - d * d);
+              localBowl = -depth * (1.0 - Math.pow(d, 2.8));
               floorMask = Math.max(floorMask, smoothstep(0.82, 0.25, d) * (1.0 - age * 0.35));
               wallMask = Math.max(wallMask, smoothstep(0.35, 0.92, d) * (1.0 - age * 0.4));
               floorEdgeAO = Math.max(floorEdgeAO, smoothstep(0.55, 0.15, d) * 0.65);
@@ -449,7 +458,7 @@ export function sampleCraters3D(cfg, dx, dy, dz, minRadius = 0.0) {
           }
 
           // B.4: Raised rim ring
-          const rimW = 0.10 + age * 0.09;
+          const rimW = 0.048 + age * 0.055;
           const localRim = rimH * Math.exp(-Math.pow((d - 1.0) / rimW, 2.0));
           rimMask = Math.max(rimMask, Math.exp(-Math.pow((d - 1.0) / (rimW * 1.15), 2.0)) * (1.0 - age * 0.55));
 
@@ -626,7 +635,7 @@ export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
   const dx = nx / len, dy = ny / len, dz = nz / len;
 
   const info = _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing);
-  if (cfg.isGas) return info;
+  if (cfg.isGas || info.craterWall > 0.04 || info.craterRim > 0.04) return info;
 
   // Soft slope limiter (Part A.4): allow small local cliff patches up to 55 deg
   const eps = 0.008;

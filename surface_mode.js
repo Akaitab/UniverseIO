@@ -317,7 +317,7 @@ export class SurfaceWorld {
     this._jumpQueued = false;
 
     this.worldSize = 420;
-    this.segments = 160;
+    this.segments = 224;
     this.pal = profile.palette || [[0.2, 0.2, 0.2], [0.45, 0.45, 0.45], [0.7, 0.7, 0.7], [0.9, 0.9, 0.9]];
     this.oceanY = this.kind === "oceanic" ? 0.0 : -9999.0;
     this.caveZones = [];
