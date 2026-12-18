@@ -856,7 +856,7 @@ function buildBlackHoleMesh() {
   photonRing.renderOrder = 31;
   group.add(photonRing);
 
-  // Swirling relativistic accretion disk
+  // Wide horizontal-ish slightly tilted relativistic accretion disk wrapping around the black hole!
   const diskMat = new THREE.ShaderMaterial({
     vertexShader: ACCRETION_VERT,
     fragmentShader: ACCRETION_FRAG,
@@ -866,15 +866,31 @@ function buildBlackHoleMesh() {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const disk = new THREE.Mesh(new THREE.RingGeometry(0.96, 3.4, 64, 1), diskMat);
-  disk.rotation.x = Math.PI * 0.41;
-  disk.rotation.y = 0.24;
+  const disk = new THREE.Mesh(new THREE.RingGeometry(1.02, 4.2, 80, 1), diskMat);
+  disk.rotation.x = Math.PI * 0.44; // nearly horizontal (~11 deg tilt toward camera)
+  disk.rotation.z = -0.18;          // slight diagonal roll
   disk.frustumCulled = false;
-  disk.renderOrder = 29;
+  disk.renderOrder = 31;
   group.add(disk);
 
+  // Secondary softer outer plasma halo ring in the same tilted plane
+  const outerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xff8a2a,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(1.25, 4.7, 72, 1), outerRingMat);
+  outerRing.rotation.x = Math.PI * 0.44;
+  outerRing.rotation.z = -0.18;
+  outerRing.frustumCulled = false;
+  outerRing.renderOrder = 29;
+  group.add(outerRing);
+
   // Vertical gravitational lensing arc behind event horizon (Interstellar vibe!)
-  const lensDisk = new THREE.Mesh(new THREE.RingGeometry(1.02, 2.55, 56, 1), diskMat);
+  const lensDisk = new THREE.Mesh(new THREE.RingGeometry(1.02, 2.45, 56, 1), diskMat);
   lensDisk.frustumCulled = false;
   lensDisk.renderOrder = 28;
   group.add(lensDisk);
@@ -1120,6 +1136,7 @@ export class SpaceDestruction {
     if (ev.halvesGroup) this.scene.remove(ev.halvesGroup);
     if (ev.bhGroup) this.scene.remove(ev.bhGroup);
     if (ev.spaghGroup) this.scene.remove(ev.spaghGroup);
+    if (ev.spaghStreams) ev.spaghStreams.forEach((st) => { if (st.mesh && st.mesh.parent) st.mesh.parent.remove(st.mesh); });
     if (ev.target && ev.target.sphere && ev.target.sphere.material) {
       const sm = ev.target.sphere.material;
       if (sm.uniforms && sm.uniforms.uSliceOn) sm.uniforms.uSliceOn.value = 0.0;
@@ -1509,35 +1526,52 @@ export class SpaceDestruction {
       spaghMesh.frustumCulled = false;
       spaghGroup.add(spaghMesh);
 
-      // 18 swirling real-textured spaghetti stream ribbons pulled straight into the black hole!
+      // Curved real-textured spaghetti wrap ribbons spiraling around the black hole!
       const streams = [];
       const pc = target.palette[1] || [0.9, 0.7, 0.4];
       const streamColor = new THREE.Color(pc[0], pc[1], pc[2]);
-      for (let i = 0; i < 18; i++) {
+      const bhOffset = new THREE.Vector3()
+        .addScaledVector(side.clone().negate(), R * 3.1)
+        .addScaledVector(upDir, R * 0.45);
+
+      for (let i = 0; i < 6; i++) {
+        const pts = [];
+        const steps = 42;
+        const turnOffset = (i / 6) * Math.PI * 0.55;
+        const rJitter = 0.85 + (i % 3) * 0.22;
+        for (let s = 0; s <= steps; s++) {
+          const f = s / steps;
+          if (f < 0.35) {
+            // Pull arc from target (-bhOffset) into orbit around black hole origin
+            const k = f / 0.35;
+            const p = new THREE.Vector3().lerpVectors(
+              bhOffset.clone().negate(),
+              new THREE.Vector3(Math.cos(turnOffset) * R * 1.95 * rJitter, 0, Math.sin(turnOffset) * R * 1.95 * rJitter),
+              k
+            );
+            p.y += Math.sin(k * Math.PI) * R * 0.25 * (i % 2 === 0 ? 1 : -1);
+            pts.push(p);
+          } else {
+            // Wrap 2 full tight spirals around the black hole's tilted accretion plane!
+            const k = (f - 0.35) / 0.65;
+            const ang = turnOffset + k * Math.PI * 4.2;
+            const rad = R * (1.95 * rJitter * (1.0 - k * 0.62) + 0.55 * (1.0 - k));
+            const yTilt = Math.sin(ang) * R * 0.22; // matches slight tilt of disk
+            pts.push(new THREE.Vector3(Math.cos(ang) * rad, yTilt, Math.sin(ang) * rad));
+          }
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const tubeGeo = new THREE.TubeGeometry(curve, 64, R * (0.048 - i * 0.004), 8, false);
         const sMat = srcSphere && srcSphere.material && srcSphere.material.map
-          ? new THREE.MeshBasicMaterial({ map: srcSphere.material.map, color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false })
-          : new THREE.MeshBasicMaterial({ color: streamColor.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.25), transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
-        const sGeo = new THREE.CylinderGeometry(R * (0.015 + rng() * 0.03), R * 0.004, R * 2.2, 8, 1);
-        sGeo.rotateX(Math.PI / 2);
-        const sMesh = new THREE.Mesh(sGeo, sMat);
+          ? new THREE.MeshBasicMaterial({ map: srcSphere.material.map, color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+          : new THREE.MeshBasicMaterial({ color: streamColor.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.18), transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+        const sMesh = new THREE.Mesh(tubeGeo, sMat);
         sMesh.frustumCulled = false;
         sMesh.visible = false;
-        spaghGroup.add(sMesh);
-        streams.push({
-          mesh: sMesh,
-          mat: sMat,
-          phase: rng() * TAU,
-          radius: R * (0.18 + rng() * 0.65),
-          speed: 1.6 + rng() * 2.4,
-        });
+        sMesh.renderOrder = 32;
+        this.scene.add(sMesh);
+        streams.push({ mesh: sMesh, mat: sMat, baseIdx: i, totalIdx: tubeGeo.index ? tubeGeo.index.count : 0 });
       }
-
-      this.scene.add(spaghGroup);
-
-      // Spawn the black hole offset slightly upper-right of the target so you see the full pull!
-      const bhOffset = new THREE.Vector3()
-        .addScaledVector(side.clone().negate(), R * 2.9)
-        .addScaledVector(upDir, R * 0.9);
 
       this.activeEvent.bhGroup = bh;
       this.activeEvent.spaghGroup = spaghGroup;
@@ -1706,6 +1740,7 @@ export class SpaceDestruction {
           bh.userData.diskMat.uniforms.uIntensity.value = 0.65 + ease * 0.6;
           ev.target.anchor.visible = true;
           sg.visible = false;
+          ev.spaghStreams.forEach((st) => { st.mesh.visible = false; });
           ev.flashMat.opacity = 0;
         } else if (tBH < 5.8) {
           // Phase 2: Real-textured spaghettification! Stretches into a long thin noodle into the horizon!
@@ -1727,17 +1762,21 @@ export class SpaceDestruction {
           sm.scale.set(R * pinch, R * pinch, R * stretch);
           sm.visible = u < 0.96;
 
-          // Swirling real-textured spaghetti stream ribbons spiraling straight into the black hole!
+          // Wrap the real-textured spaghetti ribbons progressively around the black hole, then absorb!
           for (const st of ev.spaghStreams) {
-            const p = (u * st.speed + st.phase * 0.15) % 1.0;
-            st.mesh.visible = u > 0.08 && u < 0.97;
-            const ang = st.phase + tBH * 4.5 + p * 5.0;
-            const rad = st.radius * (1.0 - p * 0.92) * (1.0 - u * 0.35);
-            const zLocal = (1.0 - p) * (-R * 2.2);
-            st.mesh.position.set(Math.cos(ang) * rad, Math.sin(ang) * rad, zLocal);
-            st.mesh.rotation.z = ang;
-            st.mesh.scale.set(1, 1, 0.5 + (1.0 - p) * 1.4);
-            st.mat.opacity = Math.sin(p * Math.PI) * Math.min(1, u * 3.0) * 0.9;
+            st.mesh.visible = u > 0.04 && u < 0.99;
+            st.mesh.position.copy(bhPos);
+            st.mesh.rotation.y = tBH * (0.45 + st.baseIdx * 0.08);
+            st.mesh.rotation.z = -0.18;
+            if (st.totalIdx > 0 && st.mesh.geometry) {
+              // Grow head from target around black hole (0 -> 0.55), then retract tail into horizon (0.55 -> 1.0)!
+              const head = Math.min(1.0, u * 1.65);
+              const tail = Math.max(0.0, (u - 0.38) / 0.62);
+              const startIdx = Math.floor(tail * st.totalIdx / 3) * 3;
+              const countIdx = Math.max(0, Math.floor((head - tail) * st.totalIdx / 3) * 3);
+              st.mesh.geometry.setDrawRange(startIdx, countIdx);
+            }
+            st.mat.opacity = Math.max(0, (1.0 - Math.max(0, u - 0.78) / 0.22) * 0.92);
           }
           ev.flashMat.opacity = Math.max(0, (u - 0.78) * 2.2);
           ev.flash.scale.setScalar(R * (1.5 + u * 2.5));
