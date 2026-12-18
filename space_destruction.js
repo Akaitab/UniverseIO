@@ -46,31 +46,25 @@ function mulberry32(seed) {
 }
 
 function ensureSliceableMaterial(mat) {
-  if (!mat || mat.userData._slicePatched) return;
-  mat.userData._slicePatched = true;
-  if (mat.isShaderMaterial && mat.fragmentShader) {
-    mat.userData._origVert = mat.vertexShader;
-    mat.userData._origFrag = mat.fragmentShader;
-    mat.uniforms.uSliceOn = { value: 0.0 };
-    mat.uniforms.uSliceDir = { value: new THREE.Vector3(1, 0, 0) };
-    mat.uniforms.uSliceCut = { value: 1.5 };
-    mat.vertexShader = mat.vertexShader.replace(
-      "void main()",
-      "varying vec3 vSliceObjPos;\nvoid main()"
-    ).replace(
-      "{",
-      "{\n  vSliceObjPos = position;"
-    );
-    mat.fragmentShader = mat.fragmentShader.replace(
-      "void main()",
-      "varying vec3 vSliceObjPos;\nuniform float uSliceOn;\nuniform vec3 uSliceDir;\nuniform float uSliceCut;\nvoid main()"
-    ).replace(
-      "{",
-      "{\n  if (uSliceOn > 0.5 && dot(normalize(vSliceObjPos), normalize(uSliceDir)) > uSliceCut) discard;"
-    );
+  if (!mat || !mat.isShaderMaterial || !mat.fragmentShader) return;
+  mat.uniforms.uSliceOn = { value: 0.0 };
+  mat.uniforms.uSliceDir = { value: new THREE.Vector3(1, 0, 0) };
+  mat.uniforms.uSliceCut = { value: 1.5 };
+  if (mat.fragmentShader.indexOf("vSliceObjPos") !== -1) {
     mat.side = THREE.DoubleSide;
-    mat.needsUpdate = true;
+    return;
   }
+  mat.userData._slicePatched = true;
+  mat.vertexShader = mat.vertexShader.replace(
+    /void\s+main\s*\(\s*\)\s*\{/,
+    "varying vec3 vSliceObjPos;\nvoid main() {\n  vSliceObjPos = position;"
+  );
+  mat.fragmentShader = mat.fragmentShader.replace(
+    /void\s+main\s*\(\s*\)\s*\{/,
+    "varying vec3 vSliceObjPos;\nuniform float uSliceOn;\nuniform vec3 uSliceDir;\nuniform float uSliceCut;\nvoid main() {\n  if (uSliceOn > 0.5 && dot(normalize(vSliceObjPos), normalize(uSliceDir)) > uSliceCut) discard;"
+  );
+  mat.side = THREE.DoubleSide;
+  mat.needsUpdate = true;
 }
 
 function makeWispyNebulaTex(r, g, b) {
@@ -1327,12 +1321,11 @@ export class SpaceDestruction {
 
         // Real planet/star mesh hemisphere via runtime slice shader patch
         const matClone = srcMat.clone();
-        matClone.userData._slicePatched = false; // ensure clean patch on clone
         if (matClone.isShaderMaterial) {
           ensureSliceableMaterial(matClone);
-          matClone.uniforms.uSliceOn.value = 1.0;
-          matClone.uniforms.uSliceDir.value.copy(isRight ? splitRightLocal.clone().negate() : splitRightLocal);
-          matClone.uniforms.uSliceCut.value = 0.0;
+          matClone.uniforms.uSliceOn = { value: 1.0 };
+          matClone.uniforms.uSliceDir = { value: isRight ? splitRightLocal.clone().negate() : splitRightLocal.clone() };
+          matClone.uniforms.uSliceCut = { value: 0.0 };
         }
         matClone.transparent = true;
         matClone.side = THREE.DoubleSide;
@@ -1381,8 +1374,10 @@ export class SpaceDestruction {
       arc.renderOrder = 25;
       halvesGroup.add(arc);
 
+      halvesGroup.quaternion.copy(qCam); // FIXED at spawn time — never rotates with camera!
       this.scene.add(halvesGroup);
       this.activeEvent.halvesGroup = halvesGroup;
+      this.activeEvent.swordQ = qCam.clone();
       this.activeEvent.halfA = hLeft.group;
       this.activeEvent.halfB = hRight.group;
       this.activeEvent.halfAMats = hLeft.mats;
@@ -1522,11 +1517,10 @@ export class SpaceDestruction {
       const sw = ev.swordGroup;
       const hg = ev.halvesGroup;
       if (sw && hg) {
-        const qCam = this.app.camera.quaternion.clone();
+        const qBase = ev.swordQ || this.app.camera.quaternion;
         hg.position.copy(targetLocal);
-        hg.quaternion.copy(qCam);
+        // DO NOT overwrite hg.quaternion here — halves stay anchored in real 3D space!
 
-        // Animate cosmic shader uniforms inside the sword
         const updSwordShaders = (fadeVal) => {
           if (sw.userData.shaderMats) {
             sw.userData.shaderMats.forEach((sm) => {
@@ -1538,46 +1532,47 @@ export class SpaceDestruction {
         };
 
         if (tSw < 1.2) {
-          // Phase 1: Giant cosmic sword pops up straight above target
+          // Phase 1: Giant cosmic sword pops up & winds back diagonally (previous awesome animation!)
           const u = Math.min(1, tSw / 1.2);
           const pop = 1.0 - Math.pow(1.0 - u, 3.0) + Math.sin(u * Math.PI) * 0.14;
           ev.target.anchor.visible = true;
           sw.visible = true;
           sw.scale.setScalar(swSize * Math.max(0.05, pop));
-          const offset = new THREE.Vector3(0, R * (2.6 + (1.0 - u) * 0.8), 0).applyQuaternion(qCam);
+          const offset = new THREE.Vector3(0, R * 1.4, 0).applyQuaternion(qBase);
           sw.position.copy(targetLocal).add(offset);
-          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI))); // blade pointing straight down!
+          sw.quaternion.copy(qBase).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.35 - u * 0.72)));
           updSwordShaders(Math.min(1, u * 2.5));
           hg.visible = false;
           ev.flashMat.opacity = 0;
         } else if (tSw < 1.65) {
-          // Phase 2: Clean vertical downward slice straight through center!
+          // Phase 2: High-speed diagonal slash straight across center!
           if (!ev.sfxSlash && !this.scrubbing) { ev.sfxSlash = true; this.audio.playSlash(); }
           const u = (tSw - 1.2) / 0.45;
           const ease = u * u * (3 - 2 * u);
           sw.visible = true;
           sw.scale.setScalar(swSize);
-          const yOff = (2.6 - ease * 5.2) * R;
-          const offset = new THREE.Vector3(0, yOff, 0).applyQuaternion(qCam);
+          const yOff = (1.4 - ease * 3.1) * R;
+          const xOff = (-0.6 + ease * 1.2) * R;
+          const offset = new THREE.Vector3(xOff, yOff, 0).applyQuaternion(qBase);
           sw.position.copy(targetLocal).add(offset);
-          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI)));
+          sw.quaternion.copy(qBase).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -1.07 - ease * 1.35)));
           updSwordShaders(1.0);
 
-          // Flash right as blade crosses center
           ev.flash.scale.setScalar(R * (1.2 + Math.sin(u * Math.PI) * 2.8));
           ev.flashMat.opacity = Math.sin(u * Math.PI) * 0.72 * cfg.glowIntensity;
           hg.visible = true;
           ev.halfA.position.set(0, 0, 0);
           ev.halfB.position.set(0, 0, 0);
+          ev.halfA.scale.setScalar(1);
+          ev.halfB.scale.setScalar(1);
           ev.target.anchor.visible = u < 0.5;
-          ev.slashArcMat.opacity = Math.sin(u * Math.PI) * 0.95;
-          ev.slashArc.rotation.z = 0;
+          ev.slashArcMat.opacity = Math.sin(u * Math.PI) * 0.92;
+          ev.slashArc.rotation.z = -0.35 + ease * 0.7;
         } else {
-          // Phase 3: Real-textured halves split LEFT & RIGHT vertically and sword vanishes!
+          // Phase 3: Real-textured halves drift apart & cleanly disappear after ~6.5s!
           const sT = tSw - 1.65;
           ev.target.anchor.visible = false;
           this.destroyedKeys.add(ev.target.key);
-          hg.visible = true;
 
           const swFade = Math.max(0, 1.0 - sT / 0.85);
           sw.visible = swFade > 0.01;
@@ -1589,16 +1584,21 @@ export class SpaceDestruction {
           ev.slashArcMat.opacity = Math.max(0, 0.82 - sT * 1.9);
           ev.flashMat.opacity = Math.max(0, 0.36 - sT * 1.2);
 
-          // Split cleanly LEFT (-X) and RIGHT (+X) matching the vertical cut!
-          const sep = R * (0.04 + Math.pow(sT, 0.78) * 0.72);
-          ev.halfA.position.set(-sep, 0, 0);
-          ev.halfB.position.set(sep, 0, 0);
-          ev.halfA.rotation.z = Math.min(0.32, sT * 0.06);
-          ev.halfB.rotation.z = -Math.min(0.32, sT * 0.06);
-
-          const hFade = Math.max(0, 1.0 - Math.max(0, sT - 4.5) / 6.5);
-          ev.halfAMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
-          ev.halfBMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
+          // Fade & shrink both halves away between 4.0s and 6.5s so they completely disappear!
+          const hFade = Math.max(0, 1.0 - Math.max(0, sT - 4.0) / 2.5);
+          hg.visible = hFade > 0.01;
+          if (hg.visible) {
+            const sep = R * (0.04 + Math.pow(sT, 0.78) * 0.72);
+            ev.halfA.position.set(-sep, 0, 0);
+            ev.halfB.position.set(sep, 0, 0);
+            ev.halfA.rotation.z = Math.min(0.32, sT * 0.06);
+            ev.halfB.rotation.z = -Math.min(0.32, sT * 0.06);
+            const hScale = Math.max(0.01, hFade);
+            ev.halfA.scale.setScalar(hScale);
+            ev.halfB.scale.setScalar(hScale);
+            ev.halfAMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
+            ev.halfBMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
+          }
         }
       }
       return;
