@@ -15,6 +15,7 @@
 import * as THREE from "three";
 import { createTerrainConfig, sampleTerrainInfo, valueNoise3DWithDeriv } from "./terrain_core.js";
 import { CubeSphereLOD } from "./cube_sphere_lod.js";
+import { DestructionSystem, WEAPON_DEFS } from "./destruction.js";
 
 const TAU = Math.PI * 2.0;
 
@@ -271,8 +272,10 @@ export class SurfaceWorld {
     if (this.isEarth) this._buildEarthTrees();
     if (this.isGas) this._buildGasCloudDome();
     if (profile.rings) this._buildSkyRings(profile.rings);
+    this.destruction = new DestructionSystem(this);
     this._computeDebugMetrics();
     this._buildDebugPanel();
+    this._buildDestructionPanel();
     this._syncCamera();
   }
 
@@ -662,8 +665,8 @@ export class SurfaceWorld {
     };
 
     if (!this.isGas) {
-      addSlider("Mountain Slope", "mountainSlopeFactor", 0.0, 0.45, 0.02);
-      addSlider("Max Slope (°)", "maxSlopeDeg", 18, 60, 1);
+      addSlider("Mountain Slope", "mountainSlopeFactor", 0.0, 0.65, 0.02);
+      addSlider("Max Slope (°)", "maxSlopeDeg", 18, 75, 1);
       addSlider("Crater Density", "craterDensity", 0.0, 1.0, 0.05);
     }
 
@@ -676,6 +679,84 @@ export class SurfaceWorld {
     wrap.appendChild(body);
     document.body.appendChild(wrap);
     this._debugEl = wrap;
+  }
+
+  _buildDestructionPanel() {
+    if (this._destEl) this._destEl.remove();
+    const wrap = document.createElement("div");
+    wrap.className = "hud-interactive";
+    wrap.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:45;display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:flex-end;max-width:440px;background:rgba(12,10,14,0.84);border:1px solid rgba(255,120,40,0.42);border-radius:10px;padding:7px 9px;backdrop-filter:blur(8px);font:600 10px/1 'Inter',system-ui,sans-serif;color:#ffe4d1;pointer-events:auto;";
+
+    const mkBtn = (label, bg, border) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.style.cssText = `background:${bg};border:1px solid ${border};color:#fff2e8;padding:6px 9px;border-radius:6px;cursor:pointer;font:700 10px/1 'Inter',sans-serif;letter-spacing:0.05em;transition:transform 0.08s;`;
+      b.addEventListener("pointerdown", (e) => { e.stopPropagation(); b.style.transform = "scale(0.94)"; });
+      b.addEventListener("pointerup", () => { b.style.transform = "scale(1)"; });
+      return b;
+    };
+
+    const wBtns = {};
+    const updateActive = () => {
+      for (const [id, b] of Object.entries(wBtns)) {
+        const on = this.destruction.activeWeapon === id;
+        b.style.background = on
+          ? (id === "nuke" ? "rgba(255,190,0,0.88)" : "rgba(255,92,24,0.88)")
+          : "rgba(32,24,26,0.9)";
+        b.style.borderColor = on ? "#fff3a6" : "rgba(255,120,60,0.34)";
+        b.style.color = (on && id === "nuke") ? "#1a1100" : "#fff2e8";
+      }
+    };
+
+    for (const def of Object.values(WEAPON_DEFS)) {
+      const b = mkBtn(def.label, "rgba(32,24,26,0.9)", "rgba(255,120,60,0.34)");
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.destruction.setWeapon(def.id);
+        updateActive();
+        this.destruction.fireCurrent();
+      });
+      wBtns[def.id] = b;
+      wrap.appendChild(b);
+    }
+
+    const rainBtn = mkBtn("RAIN (R)", "rgba(50,26,18,0.9)", "rgba(255,140,60,0.45)");
+    rainBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const on = this.destruction.toggleMeteorRain();
+      rainBtn.style.background = on ? "rgba(235,68,24,0.92)" : "rgba(50,26,18,0.9)";
+      rainBtn.textContent = on ? "STOP RAIN (R)" : "RAIN (R)";
+    });
+    this._rainBtnEl = rainBtn;
+    wrap.appendChild(rainBtn);
+
+    const resetBtn = mkBtn("RESET (C)", "rgba(24,32,48,0.9)", "rgba(120,170,255,0.4)");
+    resetBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.destruction.clearCraters();
+    });
+    wrap.appendChild(resetBtn);
+
+    updateActive();
+    document.body.appendChild(wrap);
+    this._destEl = wrap;
+  }
+
+  fireWeapon() {
+    if (this.destruction) this.destruction.fireCurrent();
+  }
+
+  toggleMeteorRain() {
+    if (!this.destruction) return;
+    const on = this.destruction.toggleMeteorRain();
+    if (this._rainBtnEl) {
+      this._rainBtnEl.style.background = on ? "rgba(235,68,24,0.92)" : "rgba(50,26,18,0.9)";
+      this._rainBtnEl.textContent = on ? "STOP RAIN (R)" : "RAIN (R)";
+    }
+  }
+
+  clearCraters() {
+    if (this.destruction) this.destruction.clearCraters();
   }
 
   setWalkSpeed(speed) {
@@ -691,6 +772,10 @@ export class SurfaceWorld {
   _syncCamera() {
     this.pos.copy(this.up).multiplyScalar(this.radius + this.alt);
     this.camera.position.copy(this.pos);
+    if (this.destruction && this.destruction.shakeAmp > 0.005) {
+      const sh = this.destruction.getShakeOffset();
+      this.camera.position.add(sh);
+    }
     const cosP = Math.cos(this.pitch), sinP = Math.sin(this.pitch);
     const look = new THREE.Vector3()
       .addScaledVector(this.forward, cosP)
@@ -762,6 +847,7 @@ export class SurfaceWorld {
       this._gasCloudTex.offset.y = (this._gasCloudTex.offset.y + dt * 0.006) % 1.0;
     }
 
+    if (this.destruction) this.destruction.update(dt);
     this._syncCamera();
     this.lod.update(this.pos);
   }
@@ -773,6 +859,8 @@ export class SurfaceWorld {
 
   dispose() {
     if (this._debugEl) { this._debugEl.remove(); this._debugEl = null; }
+    if (this._destEl) { this._destEl.remove(); this._destEl = null; }
+    if (this.destruction) { this.destruction.dispose(); this.destruction = null; }
     if (this.lod) { this.lod.dispose(); this.lod = null; }
     this.scene.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();

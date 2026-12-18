@@ -2192,6 +2192,8 @@ export class UniverseSandbox {
           } catch {}
         }
         if (t) this._activateTarget(t);
+      } else if (this.surface) {
+        this.surface.fireWeapon();
       } else if (!this.rig.isTravelling) {
         const t = this.pickTarget();
         if (t) this._activateTarget(t);
@@ -2240,6 +2242,9 @@ export class UniverseSandbox {
       else if (k === "l") this.landOnPlanet();
       else if (this.surface && k === "]") this.surface.setWalkSpeed(this.surface.walkSpeed + (this.surface.walkSpeed >= 20 ? 10 : 3));
       else if (this.surface && k === "[") this.surface.setWalkSpeed(this.surface.walkSpeed - (this.surface.walkSpeed > 20 ? 10 : 3));
+      else if (this.surface && k === "f") this.surface.fireWeapon();
+      else if (this.surface && k === "r") this.surface.toggleMeteorRain();
+      else if (this.surface && k === "c") this.surface.clearCraters();
       else if (k === "h") this.goHome();
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
     });

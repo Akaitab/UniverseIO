@@ -225,7 +225,7 @@ export function createTerrainConfig(profile) {
   const plainsSlopeFactor = 0.012 + rng() * 0.014;   // 0.01 - 0.03
   const hillSlopeFactor = 0.06 + rng() * 0.07;       // 0.05 - 0.15
   let mountainSlopeFactor = 0.0;
-  if (isMars) mountainSlopeFactor = 0.34 + rng() * 0.06;                           // taller dramatic Mars peaks
+  if (isMars) mountainSlopeFactor = 0.55;                                          // maxed-out dramatic Mars peaks
   else if (archetype === "mountainous") mountainSlopeFactor = 0.20 + rng() * 0.08; // broad natural alpine ranges
   else if (archetype === "oceanic_mixed") mountainSlopeFactor = 0.18 + rng() * 0.06;
   else if (archetype === "glacial_ridges") mountainSlopeFactor = 0.19 + rng() * 0.06;
@@ -242,6 +242,7 @@ export function createTerrainConfig(profile) {
     archetype,
     isGas,
     isEarth,
+    isMars,
     isMoon,
     isMercury,
     isVeryHilly,
@@ -261,16 +262,16 @@ export function createTerrainConfig(profile) {
     mountainSlopeFactor,
 
     // PART A.2: Smooth-abs rounded ridged parameters
-    ridgeSmoothEps: 0.0008, // sharp pointy alpine peaks
-    ridgePower: 2.35,
-    ridgeWeightCap: 0.8,
+    ridgeSmoothEps: isMars ? 0.0005 : 0.0008, // razor-sharp alpine peaks (maxed on Mars)
+    ridgePower: isMars ? 2.65 : 2.35,
+    ridgeWeightCap: isMars ? 0.88 : 0.8,
 
     // PART A.3: Analytic derivative fake erosion
-    erosionK: 0.90 + rng() * 0.50,
+    erosionK: isMars ? 0.55 : (0.90 + rng() * 0.50),
 
-    // PART A.4: Smooth slope limiter (default ~35°, local patches up to 55°)
-    maxSlopeDeg: 30.0,
-    localCliffDeg: 36.0,
+    // PART A.4: Smooth slope limiter (Mars maxed for soaring spires; Earth/others 30°)
+    maxSlopeDeg: isMars ? 55.0 : 30.0,
+    localCliffDeg: isMars ? 68.0 : 36.0,
     slopeLimitSoftness: 0.45,
 
     // PART A.5: Range frequencies & large isotropic domain warp (~0.5 of mountain wavelength)
@@ -284,16 +285,19 @@ export function createTerrainConfig(profile) {
 
     highlandEdge0: archetype === "flat_plains" ? 0.15 : -0.22,
     highlandEdge1: archetype === "flat_plains" ? 0.45 : 0.16,
-    mountainEdge0: archetype === "oceanic_mixed" ? 0.0 : -0.08,
-    mountainEdge1: archetype === "oceanic_mixed" ? 0.30 : 0.28,
+    mountainEdge0: isMars ? -0.22 : (archetype === "oceanic_mixed" ? 0.0 : -0.08),
+    mountainEdge1: isMars ? 0.06 : (archetype === "oceanic_mixed" ? 0.30 : 0.28),
 
     // PART A.6: Talus skirt apron blend width (in radians)
-    talusBlend: 0.018,
+    talusBlend: isMars ? 0.012 : 0.018,
 
     plainsOctaves: 3,
     hillOctaves: 4,
-    mountainOctaves: 5,
+    mountainOctaves: isMars ? 6 : 5,
     detailOctaves: 2,
+
+    // Ephemeral runtime destruction craters (cleared automatically when leaving planet)
+    blastCraters: [],
 
     // Sea-level offset in radians (Earth: balanced green continents + blue oceans)
     baseOffset: kind === "oceanic" ? -0.004 : 0.0,
@@ -632,12 +636,44 @@ function _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing = 0.0) {
  * Estimates slope via finite differences and softly compresses steepness above
  * maxSlope (default ~35°, with small seeded cliff patches up to 55°).
  */
+function applyBlastCraters(cfg, dx, dy, dz, info) {
+  if (!cfg.blastCraters || cfg.blastCraters.length === 0) return info;
+  let bMask = 0.0;
+  let bRim = 0.0;
+  for (let i = 0; i < cfg.blastCraters.length; i++) {
+    const bc = cfg.blastCraters[i];
+    const dot = dx * bc.dx + dy * bc.dy + dz * bc.dz;
+    const maxAng = bc.r * 2.15;
+    if (dot < Math.cos(maxAng)) continue;
+    const ang = Math.acos(Math.max(-1.0, Math.min(1.0, dot)));
+    const d = ang / bc.r;
+    if (d < 1.0) {
+      const bowl = 1.0 - d * d;
+      const flatFloor = Math.min(1.0, bowl * 1.45);
+      info.height -= bc.depth * (flatFloor * flatFloor);
+      bMask = Math.max(bMask, Math.min(1.0, (1.0 - d) * 2.2));
+    } else if (d < 2.1) {
+      const t = (d - 1.0) / 1.1;
+      const rim = Math.exp(-Math.pow((d - 1.06) / 0.24, 2.0)) * (1.0 - t * 0.5);
+      info.height += bc.rimH * rim;
+      bRim = Math.max(bRim, rim * 0.9);
+    }
+    if (d >= 0.85 && d < 1.45) {
+      const rBump = Math.exp(-Math.pow((d - 1.02) / 0.16, 2.0));
+      info.height += bc.rimH * 0.45 * rBump;
+    }
+  }
+  if (bMask > 0.0) info.blastMask = bMask;
+  if (bRim > 0.0) info.blastRim = bRim;
+  return info;
+}
+
 export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
   const len = Math.hypot(nx, ny, nz) || 1.0;
   const dx = nx / len, dy = ny / len, dz = nz / len;
 
   const info = _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing);
-  if (cfg.isGas || info.craterWall > 0.04 || info.craterRim > 0.04) return info;
+  if (cfg.isGas || info.craterWall > 0.04 || info.craterRim > 0.04) return applyBlastCraters(cfg, dx, dy, dz, info);
 
   // Soft slope limiter (Part A.4): allow small local cliff patches up to 55 deg
   const eps = 0.008;
@@ -660,7 +696,7 @@ export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
     info.height = lerp(localMean, info.height, ratio);
   }
 
-  return info;
+  return applyBlastCraters(cfg, dx, dy, dz, info);
 }
 
 export function sampleTerrainHeight(cfg, nx, ny, nz, vertexSpacing = 0.0) {
@@ -685,7 +721,17 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     const swirl = fbm3DSigned(nx * 5.0, ny * 5.0, nz * 5.0, cfg.seed + 619, 2);
     const tinted = lerpRgb(bandRgb, swirl > 0 ? pal[3] : pal[0], Math.abs(swirl) * 0.24);
     const ao = 1.0 - info.valleyAO * 0.36;
-    return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
+    if (info.blastMask > 0.01) {
+    const bm = clamp01(info.blastMask);
+    rgb = lerpRgb(rgb, [0.06, 0.055, 0.05], bm * 0.88);
+    if (bm > 0.72) {
+      rgb = lerpRgb(rgb, [0.38, 0.12, 0.02], (bm - 0.72) * 1.8);
+    }
+  }
+  if (info.blastRim > 0.02) {
+    rgb = lerpRgb(rgb, [0.16, 0.13, 0.10], clamp01(info.blastRim) * 0.65);
+  }
+  return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
   }
 
   const t = clamp01((h + 0.04) / 0.30);

@@ -329,10 +329,26 @@ function createChunkWorker() {
         const cr=sampleCraters3D(cfg,dx,dy,dz,vs); h+=cr.delta;
         return { height:h+cfg.baseOffset, craterFloor:cr.floorMask, craterRim:cr.rimMask, craterWall:cr.wallMask, ejectaRay:cr.ejectaRayMask, ridgeMask:clamp01(rRaw*mb*1.4), mountainMask:mb, valleyAO:clamp01(cr.floorEdgeAO*0.72+cr.floorMask*0.28+(0.02-h)*3.5) };
       }
+      function applyBlastCraters(cfg, dx, dy, dz, info) {
+        if(!cfg.blastCraters || !cfg.blastCraters.length) return info;
+        let bMask=0, bRim=0;
+        for(let i=0;i<cfg.blastCraters.length;i++){
+          const bc=cfg.blastCraters[i];
+          const dot=dx*bc.dx+dy*bc.dy+dz*bc.dz;
+          if(dot<Math.cos(bc.r*2.15)) continue;
+          const d=Math.acos(Math.max(-1,Math.min(1,dot)))/bc.r;
+          if(d<1){ const ff=Math.min(1,(1-d*d)*1.45); info.height-=bc.depth*ff*ff; bMask=Math.max(bMask,Math.min(1,(1-d)*2.2)); }
+          else if(d<2.1){ const t=(d-1)/1.1, rim=Math.exp(-Math.pow((d-1.06)/0.24,2))*(1-t*0.5); info.height+=bc.rimH*rim; bRim=Math.max(bRim,rim*0.9); }
+          if(d>=0.85&&d<1.45){ info.height+=bc.rimH*0.45*Math.exp(-Math.pow((d-1.02)/0.16,2)); }
+        }
+        if(bMask>0) info.blastMask=bMask;
+        if(bRim>0) info.blastRim=bRim;
+        return info;
+      }
       function sampleTerrainInfo(cfg, nx, ny, nz, vs) {
         const l=Math.hypot(nx,ny,nz)||1, dx=nx/l, dy=ny/l, dz=nz/l;
         const info=_raw(cfg,dx,dy,dz,vs);
-        if(cfg.isGas || info.craterWall>0.04 || info.craterRim>0.04) return info;
+        if(cfg.isGas || info.craterWall>0.04 || info.craterRim>0.04) return applyBlastCraters(cfg,dx,dy,dz,info);
         const eps=0.008;
         const hx=_raw(cfg,dx+eps,dy,dz,vs).height-info.height, hz=_raw(cfg,dx,dy,dz+eps,vs).height-info.height;
         const rs=Math.hypot(hx,hz)/eps;
@@ -343,7 +359,7 @@ function createChunkWorker() {
           const comp=mt*(0.75+cfg.slopeLimitSoftness*Math.tanh((rs-mt*0.75)/(mt*cfg.slopeLimitSoftness)));
           info.height=lerp(mean,info.height,comp/Math.max(1e-5,rs));
         }
-        return info;
+        return applyBlastCraters(cfg,dx,dy,dz,info);
       }
       function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
         const h=info.height;
@@ -364,6 +380,8 @@ function createChunkWorker() {
         if(info.craterRim>0.02) rgb=lerpRgb(rgb,wl,info.craterRim*0.68);
         if(info.ejectaRay>0.02) rgb=lerpRgb(rgb,wl,info.ejectaRay*0.30);
         if(cfg.kind!=='volcanic'&&!cfg.isGas){ const sn=fbm3DSigned(nx*14,ny*14,nz*14,cfg.seed+1999,2)*0.14; const sa=Math.max(smoothstep(0.84,0.98,t+sn*0.55),smoothstep(0.58,0.82,info.ridgeMask+sn*0.45))*(slope<0.42?1:0.45); if(sa>0.01)rgb=lerpRgb(rgb,[0.95,0.96,0.98],Math.min(0.95,sa*0.92)); }
+        if(info.blastMask>0.01){ const bm=clamp01(info.blastMask); rgb=lerpRgb(rgb,[0.06,0.055,0.05],bm*0.88); if(bm>0.72) rgb=lerpRgb(rgb,[0.38,0.12,0.02],(bm-0.72)*1.8); }
+        if(info.blastRim>0.02) rgb=lerpRgb(rgb,[0.16,0.13,0.10],clamp01(info.blastRim)*0.65);
         const ao=1-info.valleyAO*cfg.aoStrength;
         return [rgb[0]*ao,rgb[1]*ao,rgb[2]*ao];
       }
