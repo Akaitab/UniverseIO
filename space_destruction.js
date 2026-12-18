@@ -19,8 +19,8 @@ import * as THREE from "three";
 const TAU = Math.PI * 2.0;
 
 export const DESTRUCTION_CONFIG = {
-  stationRatio: 5.0,      // exact 5x diameter of target (planet/moon/sun)
-  stationGap: 1.35,       // clear scaled gap = targetRadius * stationGap
+  stationRatio: 10.0,     // exact 10x size of the REAL rendered target (planet/jupiter/sun)
+  stationGap: 2.6,        // clear scaled gap so station NEVER enters target
   warpDuration: 2.2,      // warp-in zoom duration (s)
   chargeDuration: 4.0,    // converging superlaser charge-up (s)
   meltDuration: 10.0,     // planet surface melt / star instability (s)
@@ -658,7 +658,7 @@ export class SpaceDestruction {
       r.appendChild(inp);
       dbg.appendChild(r);
     };
-    addSlider("Station Ratio", "stationRatio", 1.0, 10.0, 0.2);
+    addSlider("Station Ratio", "stationRatio", 1.0, 16.0, 0.5);
     addSlider("Gap Ratio", "stationGap", 0.3, 2.0, 0.05);
     addSlider("Melt Duration (s)", "meltDuration", 4, 20, 0.5);
     addSlider("Fragments", "fragmentCount", 12, 100, 4);
@@ -712,14 +712,14 @@ export class SpaceDestruction {
     let kind = isStar ? "star" : "rocky";
     let palette = [[0.45, 0.35, 0.25], [0.65, 0.52, 0.40], [0.85, 0.72, 0.55]];
     if (isStar) {
-      anchor = app.solar.sunAnchor; sphere = app.solar.sunEntity; absPos = app.solar.sunAbs; rKm = 696340;
+      anchor = app.solar.sunAnchor; sphere = app.solar.sunEntity; absPos = app.solar.sunAbs; rKm = sphere.scale.x || 696340;
       palette = [[1.0, 0.85, 0.4], [0.25, 0.82, 1.0], [1.0, 0.45, 0.15]];
     } else if (isMoon) {
-      anchor = app.solar.moonAnchor; sphere = app.solar.moonEntity; absPos = app.solar.moonAbs; rKm = 1737;
+      anchor = app.solar.moonAnchor; sphere = app.solar.moonEntity; absPos = app.solar.moonAbs; rKm = sphere.scale.x || 1737;
       palette = [[0.45, 0.45, 0.48], [0.62, 0.62, 0.65], [0.80, 0.80, 0.82]];
     } else if (app.solar._bodies && app.solar._bodies[bk]) {
       const b = app.solar._bodies[bk];
-      anchor = b.anchor; sphere = b.sphere; absPos = b.absPos; rKm = b.spec.radiusKm || 6371;
+      anchor = b.anchor; sphere = b.sphere; absPos = b.absPos; rKm = (b.sphere && b.sphere.scale && b.sphere.scale.x > 0) ? b.sphere.scale.x : (b.spec.radiusKm || 6371);
       if (["jupiter", "saturn", "uranus", "neptune"].includes(bk)) kind = "gas";
       if (bk === "earth") { kind = "oceanic"; palette = [[0.14, 0.40, 0.78], [0.22, 0.52, 0.22], [0.85, 0.88, 0.92]]; }
       else if (bk === "mars") palette = [[0.55, 0.24, 0.14], [0.78, 0.38, 0.22], [0.90, 0.62, 0.42]];
@@ -774,18 +774,18 @@ export class SpaceDestruction {
     this.scene.add(root);
 
     const ds = buildStationMesh(cfg.beamColor);
-    const dsRad = R * cfg.stationRatio * 0.5;
+    const dsRad = R * cfg.stationRatio;
     this.scene.add(ds);
 
     const beamGroup = new THREE.Group();
     beamGroup.frustumCulled = false;
     const outerBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(R * 0.22, R * 0.34, 1.0, 14, 1, true),
+      new THREE.CylinderGeometry(R * 0.35, R * 0.58, 1.0, 14, 1, true),
       new THREE.MeshBasicMaterial({ color: cfg.beamColor, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
     );
     outerBeam.rotation.x = Math.PI / 2; outerBeam.translateZ(0.5); outerBeam.frustumCulled = false;
     const coreBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(R * 0.08, R * 0.12, 1.0, 10, 1, true),
+      new THREE.CylinderGeometry(R * 0.12, R * 0.22, 1.0, 10, 1, true),
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
     );
     coreBeam.rotation.x = Math.PI / 2; coreBeam.translateZ(0.5); coreBeam.frustumCulled = false;
@@ -947,7 +947,7 @@ export class SpaceDestruction {
         const spd = p.rMin + rng() * (p.rMax - p.rMin);
         clouds.push({
           sprite: sp, mat: sm, dir,
-          speed: R * spd * 1.9,
+          speed: R * spd * 3.1,
           maxSize: R * (p.maxS * (0.65 + rng() * 0.65)),
         });
       }
@@ -1139,8 +1139,14 @@ export class SpaceDestruction {
         // TRUE HEMISPHERE SLICE (image_4c6ddf.png): NO shrinking or compressing!
         // Moves a flat clipping plane smoothly from the beam side (+R) to the far side (-R).
         ev.target.anchor.scale.setScalar(ev.origScale);
-        ev.meltShell.visible = false;
-        const sliceOffset = R * (1.0 - 2.0 * u); // +R (beam side) -> 0 (hemisphere!) -> -R (gone!)
+        // Keep the fiery glowing burning melt rim ON right along the slice edge!
+        const sliceOffset = R * (1.0 - 2.0 * u);
+        ev.meltShell.visible = true;
+        ev.meltShell.scale.setScalar(1.018);
+        ev.meltMat.uniforms.uImpactDir.value.copy(impactDir);
+        ev.meltMat.uniforms.uFront.value = Math.acos(Math.max(-1, Math.min(1, sliceOffset / Math.max(1, R))));
+        ev.meltMat.uniforms.uTime.value = ev.t;
+        ev.meltMat.uniforms.uGlow.value = cfg.glowIntensity; // +R (beam side) -> 0 (hemisphere!) -> -R (gone!)
         const keepDir = impactDir.clone().negate(); // normal pointing toward remaining intact half
         const planePoint = targetLocal.clone().addScaledVector(impactDir, sliceOffset);
         ev.slicePlane.setFromNormalAndCoplanarPoint(keepDir, planePoint);
@@ -1191,9 +1197,21 @@ export class SpaceDestruction {
       ev.shockShell.visible = false;
       ev.flashMat.opacity = 0;
       ev.target.anchor.visible = true;
-      ev.target.anchor.scale.setScalar(ev.origScale * (1.0 + u * 0.08));
-      ev.crackShell.visible = true;
-      ev.crackShell.scale.setScalar(1.0 + u * 0.08);
+      if (ev.target.kind === "star") {
+        // Gravitational core collapse: brief violent pulse -> implodes down to a tiny blinding pinpoint!
+        const collapse = u < 0.35
+          ? (1.0 + Math.sin(u / 0.35 * Math.PI) * 0.18)
+          : Math.max(0.06, 1.0 - Math.pow((u - 0.35) / 0.65, 1.65) * 0.94);
+        ev.target.anchor.scale.setScalar(ev.origScale * collapse);
+        ev.crackShell.visible = true;
+        ev.crackShell.scale.setScalar(collapse * 1.06);
+        ev.flash.scale.setScalar(R * (0.6 + u * 1.8) * (u > 0.7 ? 1.8 : 0.6));
+        ev.flashMat.opacity = Math.max(0, (u - 0.45) * 1.8);
+      } else {
+        ev.target.anchor.scale.setScalar(ev.origScale * (1.0 + u * 0.08));
+        ev.crackShell.visible = true;
+        ev.crackShell.scale.setScalar(1.0 + u * 0.08);
+      }
       ev.crackMat.uniforms.uProgress.value = u;
       ev.crackMat.uniforms.uTime.value = ev.t;
       ev.root.position.x += (Math.random() - 0.5) * R * 0.04 * u;
@@ -1221,7 +1239,7 @@ export class SpaceDestruction {
 
       // Expanding 8x shockwave Fresnel shell
       ev.shockShell.visible = true;
-      ev.shockShell.scale.setScalar(0.5 + Math.pow(u, 0.55) * 7.8 * cfg.shockSpeed);
+      ev.shockShell.scale.setScalar(0.5 + Math.pow(u, 0.55) * (ev.target.kind === 'star' ? 12.5 : 7.8) * cfg.shockSpeed);
       ev.shockMat.uniforms.uOpacity.value = Math.max(0, (1.0 - u * 1.15) * cfg.glowIntensity);
       ev.shockMat.uniforms.uTime.value = ev.t;
 
