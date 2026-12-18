@@ -566,10 +566,100 @@ function buildStationMesh(beamColorHex) {
 }
 
 
+const COSMIC_BLADE_VERT = `
+  varying vec2 vUv;
+  varying vec3 vPos;
+  void main() {
+    vUv = uv;
+    vPos = position;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const COSMIC_BLADE_FRAG = `
+  uniform float uTime;
+  uniform float uFade;
+  varying vec2 vUv;
+  varying vec3 vPos;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    // Normalize blade coordinates
+    float yNorm = clamp((vPos.y + 0.22) / 0.78, 0.0, 1.0);
+    float centerDist = abs(vPos.x);
+
+    // Rich galactic gradient: electric cyan near guard -> royal cosmic blue -> deep violet toward tip
+    vec3 cCyan = vec3(0.08, 0.85, 1.0);
+    vec3 cBlue = vec3(0.22, 0.25, 1.0);
+    vec3 cViolet = vec3(0.62, 0.16, 1.0);
+    vec3 col = mix(cCyan, cBlue, smoothstep(0.08, 0.58, yNorm));
+    col = mix(col, cViolet, smoothstep(0.45, 0.96, yNorm));
+
+    // Bright glowing white-violet-cyan energy ridge down the exact center
+    float core = exp(-centerDist * centerDist * 3800.0);
+    vec3 coreCol = mix(vec3(0.55, 0.95, 1.0), vec3(1.0, 0.65, 1.0), sin(yNorm * 7.0 - uTime * 3.0) * 0.5 + 0.5);
+    col += coreCol * core * 1.65;
+
+    // Subtle twinkling starfield inside the blade
+    vec2 cell = floor(vPos.xy * 95.0);
+    float h = hash(cell);
+    float star = step(0.955, h) * (0.55 + 0.45 * sin(uTime * 5.0 + h * 40.0));
+    col += vec3(0.95, 0.92, 1.0) * star * 1.4;
+
+    // Sparkling pink/white nodes along the center seam
+    float node = exp(-pow(fract(yNorm * 4.5 + uTime * 0.2) - 0.5, 2.0) * 90.0) * exp(-centerDist * 55.0);
+    col += vec3(1.0, 0.55, 0.98) * node * 0.9;
+
+    // Glowing cyan outer rim
+    float rim = smoothstep(0.042, 0.082, centerDist);
+    col = mix(col, vec3(0.42, 0.96, 1.0), rim * 0.65);
+
+    gl_FragColor = vec4(col * 1.18, clamp(0.96 * uFade, 0.0, 1.0));
+  }
+`;
+
+const COSMIC_ORB_FRAG = `
+  uniform float uTime;
+  uniform float uFade;
+  varying vec2 vUv;
+  varying vec3 vPos;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.1);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    float r = length(vPos.xy);
+    float glow = exp(-r * r * 140.0);
+    vec3 cOuter = vec3(0.24, 0.05, 0.42);
+    vec3 cMid = vec3(0.68, 0.14, 1.0);
+    vec3 cHot = vec3(1.0, 0.62, 1.0);
+    vec3 col = mix(cOuter, cMid, smoothstep(0.11, 0.04, r));
+    col = mix(col, cHot, glow);
+
+    // Inner swirling stars
+    vec2 cell = floor(vPos.xy * 120.0 + uTime * 0.4);
+    float h = hash(cell);
+    float s = step(0.96, h) * (0.5 + 0.5 * sin(uTime * 6.0 + h * 30.0));
+    col += vec3(0.9, 0.85, 1.0) * s * 1.3;
+
+    gl_FragColor = vec4(col * 1.25, clamp(0.96 * uFade, 0.0, 1.0));
+  }
+`;
+
 function buildSwordMesh() {
-  // Normalized unit height: total length = 1.0 (scaled to 6.0 * R = 3x target diameter!)
+  // Normalized unit height (~1.0), scaled to 6.0 * R (3x target diameter)
+  // Blade points UP (+Y); guard orb sits around y = -0.18; pommel at y = -0.52.
   const group = new THREE.Group();
   const fadeMats = [];
+  const shaderMats = [];
 
   const mkMat = (color, opacity = 1.0, additive = false) => {
     const m = new THREE.MeshBasicMaterial({
@@ -585,76 +675,124 @@ function buildSwordMesh() {
     return m;
   };
 
-  // Tapered main blade (spans y = -0.32 to +0.50)
+  // Main cosmic starry blade
+  const bladeMat = new THREE.ShaderMaterial({
+    vertexShader: COSMIC_BLADE_VERT,
+    fragmentShader: COSMIC_BLADE_FRAG,
+    uniforms: { uTime: { value: 0 }, uFade: { value: 1.0 } },
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  shaderMats.push(bladeMat);
+
   const bladeShape = new THREE.Shape();
-  bladeShape.moveTo(0, 0.52);      // razor tip
-  bladeShape.lineTo(0.068, 0.34);
-  bladeShape.lineTo(0.082, -0.22);
-  bladeShape.lineTo(-0.082, -0.22);
-  bladeShape.lineTo(-0.068, 0.34);
+  bladeShape.moveTo(0, 0.56);       // sharp crystalline tip
+  bladeShape.lineTo(0.058, 0.34);
+  bladeShape.lineTo(0.072, 0.14);
+  bladeShape.lineTo(0.048, -0.06);
+  bladeShape.lineTo(-0.048, -0.06);
+  bladeShape.lineTo(-0.072, 0.14);
+  bladeShape.lineTo(-0.058, 0.34);
   bladeShape.closePath();
-  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.024, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 2 });
-  bladeGeo.translate(0, 0, -0.012);
-  const blade = new THREE.Mesh(bladeGeo, mkMat(0xdceeff, 0.98));
-  blade.frustumCulled = false;
-  blade.renderOrder = 15;
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.008, bevelSegments: 2 });
+  bladeGeo.translate(0, 0, -0.009);
+  const blade = new THREE.Mesh(bladeGeo, bladeMat);
+  blade.frustumCulled = false; blade.renderOrder = 16;
   group.add(blade);
 
-  // Glowing cyan energy edge along the blade
-  const edgeShape = new THREE.Shape();
-  edgeShape.moveTo(0, 0.545);
-  edgeShape.lineTo(0.092, 0.34);
-  edgeShape.lineTo(0.102, -0.23);
-  edgeShape.lineTo(-0.102, -0.23);
-  edgeShape.lineTo(-0.092, 0.34);
-  edgeShape.closePath();
-  const edge = new THREE.Mesh(new THREE.ShapeGeometry(edgeShape), mkMat(0x52e5ff, 0.72, true));
-  edge.frustumCulled = false;
-  edge.renderOrder = 16;
-  group.add(edge);
+  // Soft outer cyan-violet aura behind blade
+  const auraShape = new THREE.Shape();
+  auraShape.moveTo(0, 0.60);
+  auraShape.lineTo(0.088, 0.34);
+  auraShape.lineTo(0.098, 0.14);
+  auraShape.lineTo(0.075, -0.09);
+  auraShape.lineTo(-0.075, -0.09);
+  auraShape.lineTo(-0.098, 0.14);
+  auraShape.lineTo(-0.088, 0.34);
+  auraShape.closePath();
+  const aura = new THREE.Mesh(new THREE.ShapeGeometry(auraShape), mkMat(0x52b8ff, 0.36, true));
+  aura.position.z = -0.01;
+  aura.frustumCulled = false; aura.renderOrder = 15;
+  group.add(aura);
 
-  // Inner bright fuller streak
-  const fuller = new THREE.Mesh(new THREE.PlaneGeometry(0.026, 0.64), mkMat(0xffffff, 0.85, true));
-  fuller.position.set(0, 0.14, 0.025);
-  fuller.frustumCulled = false;
-  fuller.renderOrder = 17;
-  group.add(fuller);
+  // Feathered dark-indigo wing barbs flanking the lower blade
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const fShape = new THREE.Shape();
+      const y0 = 0.02 + i * 0.065;
+      fShape.moveTo(s * 0.032, y0);
+      fShape.lineTo(s * (0.115 - i * 0.016), y0 + 0.085);
+      fShape.lineTo(s * (0.082 - i * 0.010), y0 + 0.012);
+      fShape.closePath();
+      const fMesh = new THREE.Mesh(new THREE.ShapeGeometry(fShape), mkMat(i === 0 ? 0x24134a : 0x160c38, 0.96));
+      fMesh.position.z = 0.012;
+      fMesh.frustumCulled = false; fMesh.renderOrder = 17;
+      group.add(fMesh);
+    }
+  }
 
-  // Winged crossguard
-  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.055, 0.065), mkMat(0x283448, 0.98));
-  guard.position.set(0, -0.23, 0);
-  guard.frustumCulled = false;
-  guard.renderOrder = 15;
-  group.add(guard);
+  // Huge sculpted cosmic orb guard with purple nebula heart
+  const orbMat = new THREE.ShaderMaterial({
+    vertexShader: COSMIC_BLADE_VERT,
+    fragmentShader: COSMIC_ORB_FRAG,
+    uniforms: { uTime: { value: 0 }, uFade: { value: 1.0 } },
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  shaderMats.push(orbMat);
+  const orb = new THREE.Mesh(new THREE.CircleGeometry(0.112, 32), orbMat);
+  orb.position.set(0, -0.18, 0.02);
+  orb.frustumCulled = false; orb.renderOrder = 18;
+  group.add(orb);
 
-  const guardTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.022, 0.075), mkMat(0x74eaff, 0.9, true));
-  guardTrim.position.set(0, -0.23, 0);
-  guardTrim.frustumCulled = false;
-  guardTrim.renderOrder = 16;
-  group.add(guardTrim);
+  // Glowing violet-magenta energy halo ring around the guard orb
+  const halo = new THREE.Mesh(new THREE.RingGeometry(0.115, 0.178, 40), mkMat(0xc56bff, 0.55, true));
+  halo.position.set(0, -0.18, 0.01);
+  halo.frustumCulled = false; halo.renderOrder = 15;
+  group.add(halo);
 
-  // Glowing gem in guard center
-  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), mkMat(0xaaf4ff, 0.95, true));
-  gem.position.set(0, -0.23, 0.04);
-  gem.frustumCulled = false;
-  gem.renderOrder = 17;
-  group.add(gem);
+  // Dark claw-like obsidian horns curving around the guard orb
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const cShape = new THREE.Shape();
+      const spread = 0.105 + i * 0.024;
+      const yTop = -0.10 - i * 0.035;
+      cShape.moveTo(s * 0.06, yTop);
+      cShape.quadraticCurveTo(s * (spread + 0.055), yTop - 0.07, s * (spread - 0.01), yTop - 0.17);
+      cShape.lineTo(s * (spread - 0.03), yTop - 0.07);
+      cShape.closePath();
+      const cMesh = new THREE.Mesh(new THREE.ShapeGeometry(cShape), mkMat(0x1f0f36, 0.96));
+      cMesh.position.z = 0.025;
+      cMesh.frustumCulled = false; cMesh.renderOrder = 17;
+      group.add(cMesh);
+    }
+  }
 
-  // Hilt / grip
-  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.026, 0.22, 10), mkMat(0x1f2836, 0.98));
-  hilt.position.set(0, -0.36, 0);
-  hilt.frustumCulled = false;
-  hilt.renderOrder = 15;
+  // Luminous violet-cyan hilt
+  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.020, 0.21, 10), mkMat(0x9a6dff, 0.92));
+  hilt.position.set(0, -0.35, 0);
+  hilt.frustumCulled = false; hilt.renderOrder = 16;
   group.add(hilt);
 
-  // Pommel
-  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), mkMat(0x88e8ff, 0.92));
-  pommel.position.set(0, -0.49, 0);
-  pommel.frustumCulled = false;
-  pommel.renderOrder = 15;
+  // Pointed electric-blue diamond/arrow pommel + tiny barbs
+  const pomShape = new THREE.Shape();
+  pomShape.moveTo(0, -0.54);
+  pomShape.lineTo(0.052, -0.45);
+  pomShape.lineTo(0, -0.42);
+  pomShape.lineTo(-0.052, -0.45);
+  pomShape.closePath();
+  const pommel = new THREE.Mesh(new THREE.ShapeGeometry(pomShape), mkMat(0x3ad8ff, 0.96, true));
+  pommel.position.z = 0.01;
+  pommel.frustumCulled = false; pommel.renderOrder = 17;
   group.add(pommel);
 
-  group.userData = { fadeMats };
+  const pomCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), mkMat(0xffffff, 0.95, true));
+  pomCore.position.set(0, -0.46, 0.02);
+  pomCore.frustumCulled = false; pomCore.renderOrder = 18;
+  group.add(pomCore);
+
+  group.userData = { fadeMats, shaderMats };
   group.frustumCulled = false;
   return group;
 }
@@ -1166,63 +1304,89 @@ export class SpaceDestruction {
       this.scene.add(sw);
       this.activeEvent.swordGroup = sw;
 
-      // Two cleanly sliced hemispheres with glowing molten cut faces
+      // Clone the ACTUAL planet/star geometry & material so textures match 100%!
       const halvesGroup = new THREE.Group();
       halvesGroup.frustumCulled = false;
       halvesGroup.visible = false;
-      const pc = target.palette[1] || [0.8, 0.5, 0.3];
-      const baseCol = new THREE.Color(pc[0], pc[1], pc[2]);
+
+      const srcSphere = target.sphere;
+      const srcGeo = srcSphere && srcSphere.geometry ? srcSphere.geometry : new THREE.SphereGeometry(1, 48, 32);
+      const srcMat = srcSphere && srcSphere.material ? srcSphere.material : new THREE.MeshBasicMaterial({ color: 0x88aaff });
+      const worldQ = srcSphere ? srcSphere.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion();
+      const qCam = this.app.camera.quaternion.clone();
+
+      // World-space horizontal split axis (camRight) transformed into planet local space!
+      const splitRightW = new THREE.Vector3(1, 0, 0).applyQuaternion(qCam).normalize();
+      const splitRightLocal = splitRightW.clone().applyQuaternion(worldQ.clone().invert()).normalize();
+
       const cutCol = target.kind === "star" ? new THREE.Color(0xfff4c2) : new THREE.Color(0xff7718);
 
-      const mkHalf = (flip) => {
+      const mkHalf = (isRight) => {
         const hg = new THREE.Group();
-        const shellMat = new THREE.MeshBasicMaterial({ color: baseCol.clone(), transparent: true, opacity: 1.0, side: THREE.DoubleSide });
-        const shellGeo = new THREE.SphereGeometry(R, 42, 24, 0, TAU, 0, Math.PI * 0.5);
-        const shell = new THREE.Mesh(shellGeo, shellMat);
-        if (flip) shell.rotation.z = Math.PI;
-        shell.frustumCulled = false;
-        hg.add(shell);
+        hg.frustumCulled = false;
 
+        // Real planet/star mesh hemisphere via runtime slice shader patch
+        const matClone = srcMat.clone();
+        matClone.userData._slicePatched = false; // ensure clean patch on clone
+        if (matClone.isShaderMaterial) {
+          ensureSliceableMaterial(matClone);
+          matClone.uniforms.uSliceOn.value = 1.0;
+          matClone.uniforms.uSliceDir.value.copy(isRight ? splitRightLocal.clone().negate() : splitRightLocal);
+          matClone.uniforms.uSliceCut.value = 0.0;
+        }
+        matClone.transparent = true;
+        matClone.side = THREE.DoubleSide;
+
+        const mesh = new THREE.Mesh(srcGeo, matClone);
+        mesh.scale.setScalar(R);
+        // Align planet orientation with its real rotation relative to halvesGroup (which uses qCam)
+        mesh.quaternion.copy(qCam.clone().invert().multiply(worldQ));
+        mesh.frustumCulled = false;
+        hg.add(mesh);
+
+        // Vertical glowing molten cross-section cap facing the cut seam
         const capMat = new THREE.MeshBasicMaterial({
           map: target.kind === "star" ? this._texCyan : this._texGold,
           color: cutCol.clone(),
           transparent: true,
-          opacity: 0.96,
+          opacity: 0.94,
           side: THREE.DoubleSide,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
         const cap = new THREE.Mesh(new THREE.CircleGeometry(R * 0.995, 48), capMat);
-        cap.rotation.x = Math.PI / 2;
+        cap.rotation.y = Math.PI / 2; // vertical plane along YZ (perpendicular to X split!)
         cap.frustumCulled = false;
         hg.add(cap);
-        return { group: hg, mats: [shellMat, capMat] };
+
+        return { group: hg, mats: [matClone, capMat] };
       };
 
-      const hA = mkHalf(false);
-      const hB = mkHalf(true);
-      halvesGroup.add(hA.group, hB.group);
+      const hLeft = mkHalf(false);
+      const hRight = mkHalf(true);
+      halvesGroup.add(hLeft.group, hRight.group);
 
-      // Slash crescent flash arc
+      // Sleek luminous vertical violet-cyan slash streak (no chunky flat blue wedge!)
       const arcMat = new THREE.MeshBasicMaterial({
-        color: 0x8cf4ff,
+        map: this._texCyan,
+        color: 0xa6e8ff,
         transparent: true,
         opacity: 0.0,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const arc = new THREE.Mesh(new THREE.RingGeometry(R * 0.45, R * 3.8, 48, 1, -Math.PI * 0.32, Math.PI * 0.64), arcMat);
+      const arc = new THREE.Mesh(new THREE.PlaneGeometry(R * 0.42, R * 5.2), arcMat);
       arc.frustumCulled = false;
       arc.renderOrder = 25;
       halvesGroup.add(arc);
 
       this.scene.add(halvesGroup);
       this.activeEvent.halvesGroup = halvesGroup;
-      this.activeEvent.halfA = hA.group;
-      this.activeEvent.halfB = hB.group;
-      this.activeEvent.halfAMats = hA.mats;
-      this.activeEvent.halfBMats = hB.mats;
+      this.activeEvent.halfA = hLeft.group;
+      this.activeEvent.halfB = hRight.group;
+      this.activeEvent.halfAMats = hLeft.mats;
+      this.activeEvent.halfBMats = hRight.mats;
       this.activeEvent.slashArc = arc;
       this.activeEvent.slashArcMat = arcMat;
       this.activeEvent.t = 0;
@@ -1358,75 +1522,83 @@ export class SpaceDestruction {
       const sw = ev.swordGroup;
       const hg = ev.halvesGroup;
       if (sw && hg) {
-        // Align slash plane to face camera
         const qCam = this.app.camera.quaternion.clone();
         hg.position.copy(targetLocal);
         hg.quaternion.copy(qCam);
 
+        // Animate cosmic shader uniforms inside the sword
+        const updSwordShaders = (fadeVal) => {
+          if (sw.userData.shaderMats) {
+            sw.userData.shaderMats.forEach((sm) => {
+              if (sm.uniforms.uTime) sm.uniforms.uTime.value = tSw;
+              if (sm.uniforms.uFade) sm.uniforms.uFade.value = fadeVal;
+            });
+          }
+          sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp * fadeVal; });
+        };
+
         if (tSw < 1.2) {
-          // Phase 1: Giant sword pops up above target & winds back
+          // Phase 1: Giant cosmic sword pops up straight above target
           const u = Math.min(1, tSw / 1.2);
           const pop = 1.0 - Math.pow(1.0 - u, 3.0) + Math.sin(u * Math.PI) * 0.14;
           ev.target.anchor.visible = true;
           sw.visible = true;
           sw.scale.setScalar(swSize * Math.max(0.05, pop));
-          const offset = new THREE.Vector3(0, R * 1.4, 0).applyQuaternion(qCam);
+          const offset = new THREE.Vector3(0, R * (2.6 + (1.0 - u) * 0.8), 0).applyQuaternion(qCam);
           sw.position.copy(targetLocal).add(offset);
-          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.35 - u * 0.72)));
-          sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp * Math.min(1, u * 2.5); });
+          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI))); // blade pointing straight down!
+          updSwordShaders(Math.min(1, u * 2.5));
           hg.visible = false;
           ev.flashMat.opacity = 0;
         } else if (tSw < 1.65) {
-          // Phase 2: High-speed downward slice right through the center!
+          // Phase 2: Clean vertical downward slice straight through center!
           if (!ev.sfxSlash && !this.scrubbing) { ev.sfxSlash = true; this.audio.playSlash(); }
           const u = (tSw - 1.2) / 0.45;
           const ease = u * u * (3 - 2 * u);
           sw.visible = true;
           sw.scale.setScalar(swSize);
-          const yOff = (1.4 - ease * 3.1) * R;
-          const xOff = (-0.6 + ease * 1.2) * R;
-          const offset = new THREE.Vector3(xOff, yOff, 0).applyQuaternion(qCam);
+          const yOff = (2.6 - ease * 5.2) * R;
+          const offset = new THREE.Vector3(0, yOff, 0).applyQuaternion(qCam);
           sw.position.copy(targetLocal).add(offset);
-          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -1.07 - ease * 1.35)));
-          sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp; });
+          sw.quaternion.copy(qCam).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI)));
+          updSwordShaders(1.0);
+
           // Flash right as blade crosses center
-          ev.flash.scale.setScalar(R * (1.2 + Math.sin(u * Math.PI) * 3.2));
-          ev.flashMat.opacity = Math.sin(u * Math.PI) * 0.75 * cfg.glowIntensity;
-          // Show slash crescent arc
+          ev.flash.scale.setScalar(R * (1.2 + Math.sin(u * Math.PI) * 2.8));
+          ev.flashMat.opacity = Math.sin(u * Math.PI) * 0.72 * cfg.glowIntensity;
           hg.visible = true;
           ev.halfA.position.set(0, 0, 0);
           ev.halfB.position.set(0, 0, 0);
-          ev.target.anchor.visible = u < 0.52;
-          ev.slashArcMat.opacity = Math.sin(u * Math.PI) * 0.92;
-          ev.slashArc.rotation.z = -0.5 + ease * 0.9;
+          ev.target.anchor.visible = u < 0.5;
+          ev.slashArcMat.opacity = Math.sin(u * Math.PI) * 0.95;
+          ev.slashArc.rotation.z = 0;
         } else {
-          // Phase 3: Cleanly split halves drift apart & sword vanishes!
+          // Phase 3: Real-textured halves split LEFT & RIGHT vertically and sword vanishes!
           const sT = tSw - 1.65;
           ev.target.anchor.visible = false;
           this.destroyedKeys.add(ev.target.key);
           hg.visible = true;
 
-          // Sword fades & shrinks away over 0.85s
           const swFade = Math.max(0, 1.0 - sT / 0.85);
           sw.visible = swFade > 0.01;
           if (sw.visible) {
-            sw.scale.setScalar(swSize * (0.7 + swFade * 0.3));
-            sw.userData.fadeMats.forEach((m) => { m.opacity = m.userData.baseOp * swFade; });
+            sw.scale.setScalar(swSize * (0.72 + swFade * 0.28));
+            updSwordShaders(swFade);
           }
 
-          ev.slashArcMat.opacity = Math.max(0, 0.85 - sT * 1.6);
-          ev.flashMat.opacity = Math.max(0, 0.4 - sT * 1.2);
+          ev.slashArcMat.opacity = Math.max(0, 0.82 - sT * 1.9);
+          ev.flashMat.opacity = Math.max(0, 0.36 - sT * 1.2);
 
-          // Both hemispheres separate smoothly along Y and tilt slightly
-          const sep = R * (0.06 + Math.pow(sT, 0.78) * 0.68);
-          ev.halfA.position.set(0, sep, 0);
-          ev.halfB.position.set(0, -sep, 0);
-          ev.halfA.rotation.z = Math.min(0.45, sT * 0.08);
-          ev.halfB.rotation.z = -Math.min(0.45, sT * 0.08);
+          // Split cleanly LEFT (-X) and RIGHT (+X) matching the vertical cut!
+          const sep = R * (0.04 + Math.pow(sT, 0.78) * 0.72);
+          ev.halfA.position.set(-sep, 0, 0);
+          ev.halfB.position.set(sep, 0, 0);
+          ev.halfA.rotation.z = Math.min(0.32, sT * 0.06);
+          ev.halfB.rotation.z = -Math.min(0.32, sT * 0.06);
 
-          const hFade = Math.max(0, 1.0 - Math.max(0, sT - 4.0) / 6.0);
-          ev.halfAMats.forEach((m) => { m.opacity = hFade; });
-          ev.halfBMats.forEach((m) => { m.opacity = hFade; });
+          const hFade = Math.max(0, 1.0 - Math.max(0, sT - 4.5) / 6.5);
+          ev.halfAMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
+          ev.halfBMats.forEach((m) => { if (m.opacity !== undefined) m.opacity = hFade; });
         }
       }
       return;
