@@ -423,15 +423,21 @@ export class StellarAudio {
       const boring = s.destruction && s.destruction.boreActive;
       this._boreGain.gain.setTargetAtTime(boring ? 0.52 : 0.0, now, 0.06);
 
-      const vel = s.velocity || s.vel;
-      const hSpeed = vel ? Math.hypot(vel.x || 0, vel.z || 0) : 0;
-      const moving = hSpeed > 0.8 || (isUnderground && s.pos && s._prevAudioPos && s.pos.distanceTo(s._prevAudioPos) > 0.08);
-      if (s.pos) s._prevAudioPos = s.pos.clone();
+      // SurfaceWorld uses this.pos (no this.velocity!) — track real position delta ALWAYS!
+      let movedDist = 0;
+      if (s.pos && s._prevAudioPos) {
+        movedDist = s.pos.distanceTo(s._prevAudioPos);
+      }
+      if (s.pos) {
+        if (!s._prevAudioPos) s._prevAudioPos = s.pos.clone();
+        else s._prevAudioPos.copy(s.pos);
+      }
+      const isMoving = movedDist > 0.04;
       const speed = Math.max(1, s.walkSpeed || 14);
-      const stepInterval = Math.max(0.16, Math.min(0.46, 0.42 - (speed / 100) * 0.24));
-      if (moving && now - this._lastStep >= stepInterval) {
+      const stepInterval = Math.max(0.18, Math.min(0.46, 0.42 - (speed / 100) * 0.22));
+      if (isMoving && (s.grounded || isUnderground) && now - this._lastStep >= stepInterval) {
         this._lastStep = now;
-        this._playFootstep(isUnderground ? 0.30 : 0.22);
+        this._playFootstep(isUnderground ? 0.42 : 0.36);
       }
       this._lastCamAbs = null;
       return;
@@ -595,16 +601,27 @@ export class StellarAudio {
     clk.start(now); clk.stop(now + 0.02);
   }
 
-  _playFootstep(vol = 0.18) {
+  _playFootstep(vol = 0.36) {
     const ctx = this.ctx; const now = ctx.currentTime;
+    // Soft boot thump
     const osc = ctx.createOscillator(); const g = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(98 + Math.random() * 24, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.08);
+    osc.frequency.setValueAtTime(88 + Math.random() * 20, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.09);
     g.gain.setValueAtTime(vol, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
     osc.connect(g); g.connect(this.sfxBus);
-    osc.start(now); osc.stop(now + 0.1);
+    osc.start(now); osc.stop(now + 0.11);
+
+    // Subtle dirt / gravel crunch
+    const buf = this._makeNoiseBuffer(0.09, true);
+    const nSrc = ctx.createBufferSource(); nSrc.buffer = buf;
+    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 340 + Math.random() * 140; bp.Q.value = 1.1;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(vol * 0.72, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    nSrc.connect(bp); bp.connect(ng); ng.connect(this.sfxBus);
+    nSrc.start(now); nSrc.stop(now + 0.095);
   }
 
   /* -----------------------------------------------------------------------
@@ -816,42 +833,55 @@ export class StellarAudio {
   playMassiveDetonation(sizeMul = 1.0) {
     const ctx = this.ensure(); if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    this.duck(4.5 * Math.min(1.6, sizeMul));
+    this.duck(6.5 * Math.min(1.5, sizeMul));
 
-    // Dual-layered MASSIVE deep sub-bass boom (68 -> 16 Hz!)
-    for (const [f0, f1, amp] of [[68, 16, 1.0], [105, 24, 0.72]]) {
-      const sub = ctx.createOscillator(); const sg = ctx.createGain();
-      sub.type = "sine";
-      sub.frequency.setValueAtTime(f0, now);
-      sub.frequency.exponentialRampToValueAtTime(f1, now + 3.4);
-      sg.gain.setValueAtTime(amp, now);
-      sg.gain.exponentialRampToValueAtTime(0.001, now + 4.0);
-      sub.connect(sg); sg.connect(this.sfxBus);
-      sub.start(now); sub.stop(now + 4.1);
-    }
+    // 1. Ultra-deep seismic sub-bass drop (58 -> 18 Hz over 4.8s!)
+    const sub1 = ctx.createOscillator(); const sg1 = ctx.createGain();
+    sub1.type = "sine";
+    sub1.frequency.setValueAtTime(58, now);
+    sub1.frequency.exponentialRampToValueAtTime(18, now + 4.8);
+    sg1.gain.setValueAtTime(0.001, now);
+    sg1.gain.linearRampToValueAtTime(1.0, now + 0.04);
+    sg1.gain.exponentialRampToValueAtTime(0.001, now + 5.8);
+    sub1.connect(sg1); sg1.connect(this.sfxBus);
+    sub1.start(now); sub1.stop(now + 6.0);
 
-    // Huge sweeping low-pass boom noise burst
-    const nBuf = this._makeNoiseBuffer(4.8, false);
+    // 2. Warm chest-punch low body drop (88 -> 24 Hz over 4.2s)
+    const sub2 = ctx.createOscillator(); const sg2 = ctx.createGain();
+    sub2.type = "triangle";
+    sub2.frequency.setValueAtTime(88, now);
+    sub2.frequency.exponentialRampToValueAtTime(24, now + 4.2);
+    const lp2 = ctx.createBiquadFilter(); lp2.type = "lowpass"; lp2.frequency.value = 140;
+    sg2.gain.setValueAtTime(0.001, now);
+    sg2.gain.linearRampToValueAtTime(0.75, now + 0.05);
+    sg2.gain.exponentialRampToValueAtTime(0.001, now + 4.8);
+    sub2.connect(lp2); lp2.connect(sg2); sg2.connect(this.sfxBus);
+    sub2.start(now); sub2.stop(now + 5.0);
+
+    // 3. Thick, drawn-out BROWN NOISE shockwave roar (ZERO high-pitched hiss! Capped at 340 Hz -> 52 Hz!)
+    const nBuf = this._makeNoiseBuffer(11.5, true);
     const nSrc = ctx.createBufferSource(); nSrc.buffer = nBuf;
     const nLp = ctx.createBiquadFilter(); nLp.type = "lowpass";
-    nLp.frequency.setValueAtTime(4800, now);
-    nLp.frequency.exponentialRampToValueAtTime(85, now + 4.0);
+    nLp.frequency.setValueAtTime(340, now);
+    nLp.frequency.exponentialRampToValueAtTime(52, now + 10.5);
     const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.92, now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 4.7);
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.98, now + 0.08);
+    ng.gain.linearRampToValueAtTime(0.72, now + 2.8);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 11.4);
     nSrc.connect(nLp); nLp.connect(ng); ng.connect(this.sfxBus);
-    nSrc.start(now); nSrc.stop(now + 4.8);
+    nSrc.start(now); nSrc.stop(now + 11.6);
 
-    // Trailing 9s debris rumble
-    const dBuf = this._makeNoiseBuffer(8.8, true);
+    // 4. Deep echoing aftershock rumble tail (12s!)
+    const dBuf = this._makeNoiseBuffer(12.0, true);
     const dSrc = ctx.createBufferSource(); dSrc.buffer = dBuf;
-    const dLp = ctx.createBiquadFilter(); dLp.type = "lowpass"; dLp.frequency.value = 180;
+    const dLp = ctx.createBiquadFilter(); dLp.type = "lowpass"; dLp.frequency.value = 95;
     const dg = ctx.createGain();
-    dg.gain.setValueAtTime(0.001, now + 0.35);
-    dg.gain.linearRampToValueAtTime(0.52, now + 1.1);
-    dg.gain.exponentialRampToValueAtTime(0.001, now + 9.0);
+    dg.gain.setValueAtTime(0.001, now + 0.6);
+    dg.gain.linearRampToValueAtTime(0.62, now + 2.2);
+    dg.gain.exponentialRampToValueAtTime(0.001, now + 12.0);
     dSrc.connect(dLp); dLp.connect(dg); dg.connect(this.sfxBus);
-    dSrc.start(now + 0.35); dSrc.stop(now + 9.1);
+    dSrc.start(now + 0.6); dSrc.stop(now + 12.2);
   }
 
   // Sharp, visceral, non-melodic RAZOR SLASH (fast whip air-cut + brief bright steel ring + cleave thud)
