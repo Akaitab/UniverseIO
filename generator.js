@@ -635,11 +635,11 @@ const GAS_TINTS = [
 ];
 
 export const EXOTIC_STAR_INFO = {
-  red_hypergiant:  { label: "Red Hypergiant",  color: [1.0, 0.36, 0.16], radiusSun: 6.2,  point: 5.4, mass: 18.0 },
-  blue_hypergiant: { label: "Blue Hypergiant", color: [0.46, 0.74, 1.0], radiusSun: 5.2,  point: 5.2, mass: 24.0 },
-  white_dwarf:     { label: "White Dwarf",     color: [0.88, 0.94, 1.0], radiusSun: 0.24, point: 3.1, mass: 0.85 },
-  neutron:         { label: "Neutron Star",    color: [0.58, 0.84, 1.0], radiusSun: 0.16, point: 3.4, mass: 1.7 },
-  pulsar:          { label: "Pulsar",          color: [0.45, 0.92, 1.0], radiusSun: 0.17, point: 3.9, mass: 1.8 },
+  red_hypergiant:  { label: "Red Hypergiant",  color: [1.0, 0.12, 0.04], radiusSun: 6.2,  point: 5.8, mass: 18.0 },
+  blue_hypergiant: { label: "Blue Hypergiant", color: [0.10, 0.48, 1.0], radiusSun: 5.2,  point: 5.6, mass: 24.0 },
+  white_dwarf:     { label: "White Dwarf",     color: [0.92, 0.96, 1.0], radiusSun: 0.24, point: 3.3, mass: 0.85 },
+  neutron:         { label: "Neutron Star",    color: [0.35, 0.80, 1.0], radiusSun: 0.16, point: 3.7, mass: 1.7 },
+  pulsar:          { label: "Pulsar",          color: [0.16, 0.96, 1.0], radiusSun: 0.17, point: 4.2, mass: 1.8 },
 };
 
 export function spectralInfo(spectral) {
@@ -895,10 +895,14 @@ const PLANET_PALETTES = {
     [[0.16, 0.21, 0.18], [0.34, 0.42, 0.35], [0.58, 0.64, 0.50], [0.80, 0.80, 0.72]],
   ],
   gas: [
-    [[0.24, 0.18, 0.13], [0.56, 0.42, 0.28], [0.82, 0.68, 0.49], [0.95, 0.86, 0.70]],
-    [[0.10, 0.19, 0.36], [0.19, 0.39, 0.68], [0.38, 0.64, 0.88], [0.74, 0.88, 0.98]],
-    [[0.26, 0.15, 0.28], [0.52, 0.28, 0.52], [0.78, 0.50, 0.68], [0.94, 0.78, 0.84]],
-    [[0.16, 0.26, 0.22], [0.28, 0.52, 0.44], [0.54, 0.76, 0.64], [0.84, 0.92, 0.82]],
+    [[0.05, 0.16, 0.42], [0.10, 0.38, 0.78], [0.26, 0.66, 0.94], [0.74, 0.92, 1.00]],
+    [[0.22, 0.08, 0.34], [0.48, 0.18, 0.62], [0.78, 0.36, 0.74], [0.98, 0.72, 0.88]],
+    [[0.06, 0.26, 0.24], [0.12, 0.52, 0.46], [0.34, 0.78, 0.66], [0.78, 0.96, 0.88]],
+    [[0.36, 0.10, 0.06], [0.72, 0.24, 0.10], [0.96, 0.54, 0.20], [1.00, 0.84, 0.54]],
+    [[0.18, 0.20, 0.26], [0.42, 0.46, 0.56], [0.72, 0.76, 0.84], [0.95, 0.96, 0.99]],
+    [[0.18, 0.14, 0.06], [0.44, 0.34, 0.12], [0.82, 0.68, 0.28], [0.98, 0.90, 0.62]],
+    [[0.08, 0.10, 0.26], [0.18, 0.22, 0.54], [0.38, 0.44, 0.82], [0.78, 0.82, 0.98]],
+    [[0.24, 0.16, 0.12], [0.54, 0.38, 0.26], [0.80, 0.64, 0.46], [0.94, 0.86, 0.72]],
   ],
   ice: [
     [[0.30, 0.42, 0.56], [0.58, 0.72, 0.84], [0.82, 0.90, 0.96], [0.96, 0.98, 1.00]],
@@ -958,11 +962,9 @@ export function proceduralPlanets(system) {
       else kind = "gas";
     }
 
-    const forceMegaRinged = system.hasMegaRinged && i === Math.min(system.planetCount - 1, 2);
-    if (forceMegaRinged) kind = "gas";
-
+    const hasRing = rng.random() < 0.10;
     const isSuperEarth = (kind === "rocky" || kind === "oceanic" || kind === "ice") && rng.random() < 0.28;
-    const isMegaRinged = forceMegaRinged || (kind === "gas" && rng.random() < 0.36);
+    const isMegaRinged = hasRing && kind === "gas";
 
     let radiusTrue, oblateness, terrainAmp;
     if (kind === "gas") {
@@ -981,7 +983,6 @@ export function proceduralPlanets(system) {
 
     const palList = PLANET_PALETTES[kind] || PLANET_PALETTES.rocky;
     const palette = palList[rng.integers(0, palList.length)];
-    const hasRing = isMegaRinged || (kind === "gas" ? rng.random() < 0.48 : rng.random() < 0.14);
     const rings = hasRing ? {
       inner: isMegaRinged ? rng.uniform(1.32, 1.55) : rng.uniform(1.35, 1.60),
       outer: isMegaRinged ? rng.uniform(3.05, 4.35) : rng.uniform(2.05, 2.75),
@@ -1023,6 +1024,9 @@ export function proceduralPlanets(system) {
       ridgeFactor: kind === "rocky" || kind === "ice" || kind === "volcanic" ? rng.uniform(0.3, 0.95) : 0.15,
       lavaFactor: kind === "volcanic" ? rng.uniform(0.45, 0.95) : 0.0,
       oceanLevel: kind === "oceanic" ? rng.uniform(0.46, 0.68) : 0.0,
+      gasBandFreq: kind === "gas" ? rng.uniform(4.0, 18.0) : 0.0,
+      gasSwirl: kind === "gas" ? rng.uniform(0.6, 3.8) : 0.0,
+      gasStyle: kind === "gas" ? rng.integers(0, 4) : 0,
       palette,
       atmosphere,
       rings,
@@ -1105,16 +1109,21 @@ export function findNearbyExotics(field, galaxy, cameraAbsKm, radiusCells = 10, 
           radiusKm: sys.starRadiusKm,
         });
       }
-      if (sys.hasMegaRinged && sys.planetCount >= 2) {
-        push("mega_ringed", {
-          name: `${sys.name} (Ringed Giant)`,
-          typeLabel: "MEGA-RINGED",
-          distKm,
-          targetKind: "mega_planet",
-          system: sys,
-          absPos: sys.positionKm,
-          radiusKm: sys.starRadiusKm,
-        });
+      if (sys.planetCount >= 2 && (counts.mega_ringed || 0) < maxPerCategory) {
+        const pls = proceduralPlanets(sys);
+        const ringed = pls.find((p) => p.hasRing && p.kind === "gas") || pls.find((p) => p.hasRing);
+        if (ringed) {
+          push("mega_ringed", {
+            name: ringed.name,
+            typeLabel: ringed.profile.isMegaRinged ? "MEGA-RINGED" : "RINGED",
+            distKm,
+            targetKind: "mega_planet",
+            system: sys,
+            planetIndex: ringed.index,
+            absPos: sys.positionKm,
+            radiusKm: ringed.displayRadiusKm,
+          });
+        }
       }
     }
   }

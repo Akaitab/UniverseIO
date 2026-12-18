@@ -241,11 +241,40 @@ export function getProceduralPlanetAssets(profile) {
       let emR = 0, emG = 0, emB = 0;
 
       if (kind === "gas") {
-        const swirl = fbm3D(sx * 2.6, sy * 5.2, sz * 2.6, seed + 17, 4);
-        const band = Math.sin((sy * 11.5 + swirl * 2.2) * Math.PI) * 0.5 + 0.5;
-        const fine = Math.sin((sy * 29.0 + swirl * 1.4) * Math.PI) * 0.5 + 0.5;
-        ht = band * 0.7 + fine * 0.3;
-        rgb = rampPalette(pal, ht);
+        const gStyle = profile.gasStyle || 0;
+        const bFreq = profile.gasBandFreq || 9.0;
+        const gSwirl = profile.gasSwirl || 1.8;
+        if (gStyle === 1) {
+          // Turbulent storm swirls + diagonal shear
+          const swirl = fbm3D(sx * 3.1, sy * 3.8, sz * 3.1, seed + 17, 4);
+          const eddy = fbm3D(sx * 6.2 + swirl * 1.4, sy * 6.2, sz * 6.2, seed + 91, 3);
+          ht = Math.min(1, Math.max(0, swirl * 0.55 + eddy * 0.45));
+          const vortex = Math.exp(-(((sy + 0.25) / 0.14) ** 2) - (((Math.sin(theta * 0.5) * 0.8) / 0.22) ** 2));
+          ht = Math.min(1, ht + vortex * 0.28);
+          rgb = rampPalette(pal, ht);
+        } else if (gStyle === 2) {
+          // Smooth Neptunian haze with subtle high-altitude wispy streaks
+          const smoothGrad = 0.5 + 0.5 * Math.sin(sy * 2.6 + 0.4);
+          const wisps = fbm3D(sx * 2.2, sy * 8.5, sz * 2.2, seed + 53, 3);
+          const streak = Math.pow(Math.max(0, wisps - 0.52) * 2.1, 1.5);
+          ht = Math.min(1, smoothGrad * 0.68 + streak * 0.42);
+          rgb = rampPalette(pal, ht);
+        } else if (gStyle === 3) {
+          // Dramatic polar vortex & wavy chevron bands
+          const swirl = fbm3D(sx * 2.4, sy * 4.4, sz * 2.4, seed + 29, 3);
+          const wave = Math.sin(theta * 3.0 + sy * 8.0) * 0.08 * gSwirl;
+          const bands = Math.sin((sy * bFreq + swirl * gSwirl * 0.6 + wave) * Math.PI) * 0.5 + 0.5;
+          const polarDark = Math.pow(lat, 3.0) * 0.35;
+          ht = Math.min(1, Math.max(0, bands * (1.0 - polarDark) + polarDark * 0.15));
+          rgb = rampPalette(pal, ht);
+        } else {
+          // Multi-band zonal flow with unique seed frequency & swirl
+          const swirl = fbm3D(sx * 2.5, sy * 5.0, sz * 2.5, seed + 17, 4);
+          const band = Math.sin((sy * bFreq + swirl * gSwirl) * Math.PI) * 0.5 + 0.5;
+          const fine = Math.sin((sy * bFreq * 2.4 + swirl * 1.2) * Math.PI) * 0.5 + 0.5;
+          ht = band * 0.72 + fine * 0.28;
+          rgb = rampPalette(pal, ht);
+        }
       } else {
         const n1 = fbm3D(sx * freq, sy * freq, sz * freq, seed, 4);
         const n2 = fbm3D(sx * freq * 2.3, sy * freq * 2.3, sz * freq * 2.3, seed + 411, 3);
@@ -579,6 +608,55 @@ export function makePulsarBeamMaterial(color) {
         float alpha = fade * pulse * 0.72;
         vec3 col = mix(uColor, vec3(1.0, 1.0, 1.0), (1.0 - along) * 0.55);
         gl_FragColor = vec4(col * alpha * 1.5, alpha);
+      }
+    `,
+  });
+}
+
+export function makeStarSurfaceMaterial(color, starClass = "main") {
+  const isHot = starClass === "blue_hypergiant" || starClass === "pulsar" || starClass === "neutron" || starClass === "white_dwarf";
+  const boost = starClass === "pulsar" ? 1.55
+    : starClass === "white_dwarf" || starClass === "neutron" ? 1.45
+    : starClass === "blue_hypergiant" || starClass === "red_hypergiant" ? 1.32
+    : 1.18;
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Vector3(color[0], color[1], color[2]) },
+      uTime: { value: 0.0 },
+      uBoost: { value: boost },
+      uIsHot: { value: isHot ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vLocalPos = position;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - (modelMatrix * vec4(position, 1.0)).xyz);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uBoost;
+      uniform float uIsHot;
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 p = normalize(vLocalPos);
+        float t = uTime * 0.9;
+        float g1 = sin(p.x * 13.0 + t) * cos(p.y * 11.0 - t * 0.7) * sin(p.z * 12.0 + t * 0.5);
+        float g2 = sin(p.x * 27.0 - t * 1.4) * sin(p.y * 23.0 + t * 1.1) * cos(p.z * 29.0 - t * 0.8);
+        float plasma = 0.5 + 0.30 * g1 + 0.20 * g2;
+        float facing = clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0);
+        // Subtle limb darkening keeps color saturated at edges and blazing near center
+        vec3 hotCore = uIsHot > 0.5 ? mix(uColor, vec3(0.96, 0.99, 1.0), 0.32 * pow(facing, 1.8) * plasma)
+                                    : mix(uColor, vec3(1.0, 0.94, 0.82), 0.28 * pow(facing, 2.0) * plasma);
+        vec3 col = hotCore * (0.72 + 0.45 * plasma) * uBoost;
+        gl_FragColor = vec4(col, 1.0);
       }
     `,
   });

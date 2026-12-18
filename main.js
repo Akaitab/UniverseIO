@@ -705,7 +705,7 @@ class LocalSystemView {
       const anchor = new THREE.Group();
       const sphere = new THREE.Mesh(
         new THREE.SphereGeometry(1, 32, 24),
-        new THREE.MeshBasicMaterial({ map: solar.tex("sun"), color: new THREE.Color(...st.starColor) })
+        exotics.makeStarSurfaceMaterial(st.starColor, st.starClass)
       );
       sphere.scale.setScalar(st.starRadiusKm);
       anchor.add(sphere);
@@ -831,22 +831,28 @@ class LocalSystemView {
     this.starGroup.visible = show;
     this.orbitRoot.visible = show;
 
+    const wallSec = performance.now() * 0.001;
     for (const sv of this.starViews) {
       const st = sv.spec;
       if (st.orbitRadiusKm > 0.0) {
-        const ang = st.orbitPhase + simDays * st.orbitSpeedDegDay * DEG2RAD * 12.0;
+        // Real-time visible binary/trinary orbital motion around the shared barycenter
+        const radPerSec = 0.22 + (st.orbitSpeedDegDay || 4.0) * 0.045;
+        const ang = st.orbitPhase + wallSec * radPerSec;
         sv.anchor.position.set(st.orbitRadiusKm * Math.cos(ang), 0, st.orbitRadiusKm * Math.sin(ang));
       } else {
         sv.anchor.position.set(0, 0, 0);
       }
-      sv.sphere.rotation.y = ((simDays * 17.0) % 360.0) * DEG2RAD;
+      sv.sphere.rotation.y = wallSec * 0.12;
+      if (sv.sphere.material.uniforms && sv.sphere.material.uniforms.uTime) {
+        sv.sphere.material.uniforms.uTime.value = wallSec;
+      }
       if (sv.corona) {
-        sv.corona.material.uniforms.uTime.value = tSec * 0.4;
+        sv.corona.material.uniforms.uTime.value = wallSec;
       }
       if (sv.pulsarRig) {
-        const spin = (st.pulsarSpinRadSec || 4.0) * (performance.now() * 0.001);
+        const spin = (st.pulsarSpinRadSec || 4.0) * wallSec;
         sv.pulsarRig.rotation.y = spin;
-        sv.pulsarRig.children[0].children[0].material.uniforms.uTime.value = performance.now() * 0.001;
+        sv.pulsarRig.children[0].children[0].material.uniforms.uTime.value = wallSec;
       }
       if (sv.starOrbit) {
         sv.starOrbit.visible = show;
@@ -927,7 +933,7 @@ class SystemView {
     }
   }
 
-  update(originAbs, cameraAbs, simDays, simTime, showLocal = true, showStar = true) {
+  update(originAbs, cameraAbs, simDays, simTime, showLocal = true, showStar = true, isPinned = false) {
     const sys = this.system;
     if (this.starPoint) {
       const local = vSub(sys.positionKm, originAbs);
@@ -937,9 +943,10 @@ class SystemView {
     }
     if (sys.isSol) return;
     const dist = vDist(sys.positionKm, cameraAbs);
-    if (!this.local && dist < LOCAL_DETAIL_RADIUS_KM) {
+    const keepLocal = Boolean(isPinned);
+    if (!this.local && (dist < LOCAL_DETAIL_RADIUS_KM || keepLocal)) {
       this.local = new LocalSystemView(this.scene, this.camera, sys);
-    } else if (this.local && dist > LOCAL_DETAIL_RADIUS_KM * 1.35) {
+    } else if (this.local && dist > LOCAL_DETAIL_RADIUS_KM * 1.35 && !keepLocal) {
       this.local.destroy();
       this.local = null;
     }
@@ -995,6 +1002,7 @@ export class UniverseSandbox {
     this._clickStart = null;
     this._labelPool = [];
     this._overUiEl = false;
+    this._pinnedSys = null;
     if (this.hudEls.speedMaxLabel) {
       this.hudEls.speedMaxLabel.textContent = formatSpeed(10.0 ** LOG_SPEED_MAX);
     }
@@ -1045,6 +1053,7 @@ export class UniverseSandbox {
     this.activeGalaxy = null;
     this.focusGalaxy = null;
     this.hoverTarget = null;
+    this._pinnedSys = null;
     this._clearTracking();
   }
 
@@ -1133,6 +1142,9 @@ export class UniverseSandbox {
         for (const s of list) desiredSys.set(s.key, s);
       }
     }
+    if (this._pinnedSys) {
+      desiredSys.set(this._pinnedSys.key, this._pinnedSys);
+    }
     if (this.scaleMode === 3) {
       const focusG = this.focusGalaxy || nearby[0] || null;
       if (focusG) {
@@ -1181,7 +1193,11 @@ export class UniverseSandbox {
     const showStars = mode === 2 || mode === 3;
     const showBodies = mode === 1 || mode === 2;
     for (const v of this.systemViews.values()) {
-      v.update(origin, camAbs, this.solar.simDays, this.simTime, showBodies, showStars);
+      const isPinned = this._pinnedSys && v.system.key === this._pinnedSys.key;
+      if (isPinned && !v.local && !v.system.isSol) {
+        v.local = new LocalSystemView(this.scene, this.camera, v.system);
+      }
+      v.update(origin, camAbs, this.solar.simDays, this.simTime, showBodies || isPinned, showStars || isPinned, isPinned);
     }
     this.sky.update(this.rig.positionLocal, this.simTime);
     if (this.universeLayer) {
@@ -1911,6 +1927,7 @@ export class UniverseSandbox {
 
   jumpToExotic(item) {
     if (item.targetKind === "core" && item.galaxy) {
+      this._pinnedSys = null;
       this._activateTarget({
         kind: "core",
         key: `core:${item.galaxy.key}`,
@@ -1924,14 +1941,16 @@ export class UniverseSandbox {
     }
     if (item.system) {
       const sys = item.system;
+      this._pinnedSys = sys;
       if (!this.systemViews.has(sys.key)) {
         this.systemViews.set(sys.key, new SystemView(this.scene, this.camera, sys));
       }
       const sv = this.systemViews.get(sys.key);
+      if (!sv.local) sv.local = new LocalSystemView(this.scene, this.camera, sys);
       if (item.targetKind === "mega_planet") {
-        // Ensure LocalSystemView is materialized so we can jump straight to the ringed giant
-        if (!sv.local) sv.local = new LocalSystemView(this.scene, this.camera, sys);
-        const mr = sv.local.bodies.find((b) => b.record.profile && b.record.profile.isMegaRinged) || sv.local.bodies[0];
+        const mr = (item.planetIndex !== undefined ? sv.local.bodies[item.planetIndex] : null)
+          || sv.local.bodies.find((b) => b.record.hasRing)
+          || sv.local.bodies[0];
         if (mr) {
           this._activateTarget({
             kind: "proc_planet",
@@ -2026,6 +2045,14 @@ export class UniverseSandbox {
       if (!start || this._overUiEl) return;
       const moved = Math.hypot(e.clientX - start[0], e.clientY - start[1]);
       if (moved >= 12) return;
+      const isTouchUi = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      if (isTouchUi) {
+        if (!this.rig.isTravelling) {
+          const t = this.pickTarget();
+          if (t) this._activateTarget(t);
+        }
+        return;
+      }
       if (!this.mouseCaptured || !this.mouse.locked) {
         const t = !this.rig.isTravelling ? this.pickTarget() : null;
         this.mouseCaptured = true;
@@ -2257,7 +2284,8 @@ export class UniverseSandbox {
     h.btnAutoSlow.textContent = rig.dynamicSpeedEnabled ? "AUTO-SLOW: ON" : "AUTO-SLOW: OFF";
     h.btnAutoSlow.classList.toggle("active", rig.dynamicSpeedEnabled);
     h.scaleButtons.forEach((b) => b.classList.toggle("active", Number(b.dataset.mode) === this.scaleMode));
-    h.crosshair.style.display = this.mouseCaptured && !this._isEditing() ? "block" : "none";
+    const isTouchUi = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    h.crosshair.style.display = !isTouchUi && this.mouseCaptured && !this._isEditing() ? "block" : "none";
 
     const camAbs = rig.positionAbs;
     const sec = this.field.hash.coords(camAbs);
