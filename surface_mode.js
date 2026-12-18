@@ -5,14 +5,17 @@
  * Features:
  * - Land on ANY planet (rocky, ice, volcanic, oceanic, AND gas giants with
  *   ultra-thick cloud-deck fog).
+ * - 40% seed-driven chance for non-gas worlds to be "very hilly" (dramatic
+ *   rolling/ridged hills); otherwise gentle plains with scattered peaks.
  * - Scattered seed-decided towering mountains (not noisy everywhere).
- * - Realistic Barringer-style impact craters (flat bowl floor, steep inner
- *   walls, raised outer rim; scarce massive craters + smaller scattered ones).
+ * - High seed-driven Barringer-style impact craters (especially dense on the
+ *   Moon & Mercury) with flat bowl floors, steep darkened inner walls, and
+ *   raised outer ejecta rims.
  * - Giant multi-band planetary ring arch soaring across the sky on ringed
  *   worlds (Saturn, Uranus, and procedural ringed planets).
- * - Walkable hillside cave entrances / rock caverns on solid worlds.
- * - Procedural trees EXCLUSIVE to Earth.
- * - Clean terrain (tiny weird boulders removed).
+ * - Grounded, organic rock cavern grottoes embedded deeply into the terrain
+ *   (no floating pipes or ocean-blue rock).
+ * - Procedural trees EXCLUSIVE to Earth (kept clear of cave mouths).
  */
 
 import * as THREE from "three";
@@ -65,6 +68,19 @@ function lerpRgb(a, b, t) {
   return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 
+function makeOrganicRockGeo(radius, detail, seed, sx = 1, sy = 1, sz = 1) {
+  const geo = new THREE.DodecahedronGeometry(radius, detail);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const n = fbm2D(x * 0.25 + y * 0.19, z * 0.25 - y * 0.17, seed, 3);
+    const s = 0.78 + n * 0.44;
+    pos.setXYZ(i, x * s * sx, y * s * sy, z * s * sz);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // Deterministic profiles for ALL hardcoded Solar System bodies (including gas giants!)
 export const SOL_SURFACE_PROFILES = {
   mercury: {
@@ -72,7 +88,7 @@ export const SOL_SURFACE_PROFILES = {
     seedInt: 1011,
     classification: "rocky",
     radiusKm: 2439.7,
-    craterDensity: 0.95,
+    craterDensity: 1.0,
     ridgeFactor: 0.55,
     lavaFactor: 0.0,
     oceanLevel: 0.0,
@@ -85,7 +101,7 @@ export const SOL_SURFACE_PROFILES = {
     seedInt: 2022,
     classification: "volcanic",
     radiusKm: 6051.8,
-    craterDensity: 0.25,
+    craterDensity: 0.35,
     ridgeFactor: 0.65,
     lavaFactor: 0.55,
     oceanLevel: 0.0,
@@ -112,7 +128,7 @@ export const SOL_SURFACE_PROFILES = {
     seedInt: 4044,
     classification: "rocky",
     radiusKm: 3389.5,
-    craterDensity: 0.70,
+    craterDensity: 0.82,
     ridgeFactor: 0.65,
     lavaFactor: 0.0,
     oceanLevel: 0.0,
@@ -216,6 +232,8 @@ export class SurfaceWorld {
     this.kind = profile.classification || "rocky";
     this.isGas = this.kind === "gas";
     this.isEarth = Boolean(profile.isEarth || (planetName === "Earth" && this.seed === 3033));
+    this.isMoon = Boolean(planetName === "Moon" && this.seed === 5055);
+    this.isMercury = Boolean(planetName === "Mercury" && this.seed === 1011);
     this.hasAtmosphere = this.isGas || Boolean(profile.atmosphere);
 
     this.scene = new THREE.Scene();
@@ -242,8 +260,13 @@ export class SurfaceWorld {
     this.pal = profile.palette || [[0.2, 0.2, 0.2], [0.45, 0.45, 0.45], [0.7, 0.7, 0.7], [0.9, 0.9, 0.9]];
     this.oceanY = this.kind === "oceanic" ? 0.0 : -9999.0;
     this.lavaF = profile.lavaFactor ?? 0.0;
+    this.caveZones = [];
 
     const rng = mulberry32(this.seed + 42);
+    const hillRng = mulberry32(this.seed + 7777);
+
+    // 40% chance for any non-gas planet to have dramatic very hilly terrain
+    this.isVeryHilly = !this.isGas && hillRng() < 0.40;
 
     // Seed decides whether solid planet is worthy of scattered mountains
     this.hasMountains = !this.isGas && (this.isEarth || rng() < 0.65);
@@ -263,41 +286,63 @@ export class SurfaceWorld {
       }
     }
 
-    // Realistic Barringer-style craters: many small, a few medium, scarce MASSIVE craters
+    // Seed-driven crater density (generally high on solid/airless worlds, extreme on Moon & Mercury)
     this.craters = [];
-    const craterD = this.isGas ? 0.0 : (profile.craterDensity ?? 0.35);
-    if (craterD > 0.05) {
-      // Small craters
-      const smallCount = Math.round(5 + craterD * 14);
-      for (let i = 0; i < smallCount; i++) {
-        this.craters.push([
-          (rng() - 0.5) * this.worldSize * 0.88,
-          (rng() - 0.5) * this.worldSize * 0.88,
-          5.5 + rng() * 11.0,
-          2.2 + rng() * 3.8,
-        ]);
+    if (!this.isGas) {
+      let craterD = profile.craterDensity ?? 0.55;
+      if (this.isMoon) {
+        craterD = 1.45;
+      } else if (this.isMercury) {
+        craterD = 1.30;
+      } else if (!this.isEarth) {
+        // Seed decides how heavily cratered this world is — biased generally high
+        const seedBoost = rng();
+        craterD = Math.min(1.35, Math.max(craterD, 0.35 + seedBoost * 0.90));
       }
-      // Medium craters
-      const medCount = Math.round(1 + craterD * 4);
-      for (let i = 0; i < medCount; i++) {
-        this.craters.push([
-          (rng() - 0.5) * this.worldSize * 0.82,
-          (rng() - 0.5) * this.worldSize * 0.82,
-          17.0 + rng() * 14.0,
-          6.5 + rng() * 6.0,
-        ]);
-      }
-      // Scarce massive crater (0 or 1 per terrain zone, inspired by Barringer Crater)
-      if (rng() < 0.48 * Math.min(1.2, craterD + 0.35)) {
-        const ang = rng() * TAU;
-        const dist = 55 + rng() * 80;
-        const massiveR = 42.0 + rng() * 24.0;
-        this.craters.push([
-          Math.cos(ang) * dist,
-          Math.sin(ang) * dist,
-          massiveR,
-          18.0 + rng() * 10.0,
-        ]);
+
+      if (craterD > 0.04) {
+        const smallCount = this.isEarth
+          ? Math.round(3 + craterD * 10)
+          : Math.round(14 + craterD * 32); // up to ~60 small craters on Moon
+        for (let i = 0; i < smallCount; i++) {
+          this.craters.push([
+            (rng() - 0.5) * this.worldSize * 0.90,
+            (rng() - 0.5) * this.worldSize * 0.90,
+            4.5 + rng() * 11.5,
+            2.0 + rng() * 4.2,
+          ]);
+        }
+
+        const medCount = this.isEarth
+          ? Math.round(craterD * 3)
+          : Math.round(4 + craterD * 9); // up to ~17 medium craters on Moon
+        for (let i = 0; i < medCount; i++) {
+          this.craters.push([
+            (rng() - 0.5) * this.worldSize * 0.85,
+            (rng() - 0.5) * this.worldSize * 0.85,
+            15.0 + rng() * 15.0,
+            6.5 + rng() * 6.5,
+          ]);
+        }
+
+        // Scarce massive craters (Barringer-scale; Moon & Mercury can have 2-3)
+        let massiveMax = 0;
+        if (this.isMoon || this.isMercury) {
+          massiveMax = 2 + (rng() < 0.65 ? 1 : 0);
+        } else if (!this.isEarth) {
+          massiveMax = rng() < 0.62 * Math.min(1.3, craterD + 0.3) ? (rng() < 0.30 ? 2 : 1) : 0;
+        }
+        for (let i = 0; i < massiveMax; i++) {
+          const ang = (i / Math.max(1, massiveMax)) * TAU + rng() * 1.4;
+          const dist = 52 + rng() * 88;
+          const massiveR = 38.0 + rng() * 26.0;
+          this.craters.push([
+            Math.cos(ang) * dist,
+            Math.sin(ang) * dist,
+            massiveR,
+            16.5 + rng() * 11.0,
+          ]);
+        }
       }
     }
 
@@ -320,10 +365,19 @@ export class SurfaceWorld {
       return (c1 - 0.5) * 9.0 + (c2 - 0.5) * 2.5;
     }
 
-    // Gentle mostly-flat rolling plains so mountains and craters truly stand out
-    const plains = (fbm2D(x * 0.008, z * 0.008, this.seed, 4) - 0.48) * 7.5;
-    const fine = (fbm2D(x * 0.045, z * 0.045, this.seed + 221, 2) - 0.5) * 0.9;
-    let h = plains + fine;
+    let h = 0.0;
+    if (this.isVeryHilly) {
+      // Dramatic rolling/ridged hilly terrain (40% of non-gas planets)
+      const big = fbm2D(x * 0.011, z * 0.011, this.seed, 4);
+      const med = fbm2D(x * 0.028, z * 0.028, this.seed + 131, 3);
+      const ridged = 1.0 - Math.abs(fbm2D(x * 0.022, z * 0.022, this.seed + 257, 3) * 2.0 - 1.0);
+      h = (big - 0.45) * 28.0 + (med - 0.5) * 9.0 + ridged * 12.0;
+    } else {
+      // Gentle mostly-flat rolling plains so mountains and craters truly stand out
+      const plains = (fbm2D(x * 0.008, z * 0.008, this.seed, 4) - 0.48) * 7.5;
+      const fine = (fbm2D(x * 0.045, z * 0.045, this.seed + 221, 2) - 0.5) * 0.9;
+      h = plains + fine;
+    }
 
     if (this.kind === "oceanic") h -= 0.4;
 
@@ -351,16 +405,13 @@ export class SurfaceWorld {
         const d = Math.hypot(dx, dz);
         const t = d / cr;
         if (t < 0.62) {
-          // Broad flat-ish crater floor with very slight bowl curve
           const f = t / 0.62;
           h -= depth * (1.0 - 0.14 * f * f);
         } else if (t < 1.0) {
-          // Steep dramatic inner crater wall climbing to the sharp rim
           const wt = (t - 0.62) / 0.38;
           const steep = wt * wt * (3 - 2 * wt);
           h += -depth * 0.86 * (1.0 - steep) + depth * 0.24 * steep;
         } else {
-          // Raised ejecta rim tapering smoothly out onto the surrounding plain
           const rt = (t - 1.0) / 0.48;
           h += depth * 0.24 * Math.pow(Math.max(0, 1.0 - rt), 1.9);
         }
@@ -377,7 +428,6 @@ export class SurfaceWorld {
       const zenith = new THREE.Color(ac[0] * (this.isGas ? 0.42 : 0.28), ac[1] * (this.isGas ? 0.42 : 0.32), ac[2] * (this.isGas ? 0.48 : 0.44));
 
       this.scene.background = horizon.clone();
-      // Gas giants get ultra-thick atmospheric fog!
       const fogDensity = this.isGas ? 0.022 : 0.0034;
       this.scene.fog = new THREE.FogExp2(horizon.getHex(), fogDensity);
 
@@ -431,7 +481,7 @@ export class SurfaceWorld {
     const sunDir = new THREE.Vector3(0.55, 0.42, -0.72).normalize();
     const sunMesh = new THREE.Mesh(
       new THREE.SphereGeometry(this.isGas ? 18 : 28, 20, 16),
-      new THREE.MeshBasicMaterial({ color: this.kind === "volcanic" ? 0xffd2a6 : 0xfff5dc, fog: !this.isGas ? false : true })
+      new THREE.MeshBasicMaterial({ color: this.kind === "volcanic" ? 0xffd2a6 : 0xfff5dc, fog: this.isGas })
     );
     sunMesh.position.copy(sunDir).multiplyScalar(820);
     this.scene.add(sunMesh);
@@ -443,7 +493,6 @@ export class SurfaceWorld {
   }
 
   _buildSkyRings(rings) {
-    // Massive soaring planetary ring arch visible across the sky from the surface!
     const rw = 512, rh = 4;
     const canvas = document.createElement("canvas");
     canvas.width = rw; canvas.height = rh;
@@ -520,12 +569,11 @@ export class SurfaceWorld {
         if (crack < 0.065 + this.lavaF * 0.045 && y < 3.0) rgb = lerpRgb(rgb, this.pal[3], 0.85);
       } else if (this.kind === "oceanic") {
         if (y < 0.25) rgb = this.pal[0];
-        else if (slope > 0.28) rgb = lerpRgb(this.pal[2], this.pal[0], 0.28);
+        else if (slope > 0.28) rgb = lerpRgb([0.36, 0.34, 0.30], this.pal[2], 0.32);
         else if (t < 0.62) rgb = lerpRgb(this.pal[1], this.pal[2], t / 0.62);
         else rgb = lerpRgb(this.pal[2], this.pal[3], (t - 0.62) / 0.38);
       } else {
         rgb = t < 0.40 ? lerpRgb(this.pal[1], this.pal[2], t / 0.40) : lerpRgb(this.pal[2], this.pal[3], (t - 0.40) / 0.60);
-        // Darken steep crater walls & mountain cliffs for dramatic Barringer-style definition
         if (slope > 0.16) rgb = lerpRgb(rgb, this.pal[0], Math.min(0.68, (slope - 0.16) * 2.2));
       }
       colors[i * 3] = rgb[0];
@@ -566,59 +614,132 @@ export class SurfaceWorld {
   }
 
   _buildCaves() {
-    // Walkable cavern arches & recessed tunnels nestled near mountains or hills
+    // Grounded, organic rock cavern grottoes deeply buried in the terrain
+    // so they never float in mid-air or turn blue on oceanic planets.
     const rng = mulberry32(this.seed + 808);
-    const rockCol = new THREE.Color(this.pal[0][0], this.pal[0][1], this.pal[0][2]);
-    const shellMat = new THREE.MeshStandardMaterial({ color: rockCol, roughness: 0.95, metalness: 0.02, side: THREE.DoubleSide });
-    const darkMat = new THREE.MeshBasicMaterial({ color: 0x050608, side: THREE.DoubleSide });
+    let rockRgb;
+    if (this.kind === "oceanic") {
+      rockRgb = [0.34, 0.31, 0.27]; // warm granite/stone instead of ocean blue
+    } else if (this.kind === "ice") {
+      rockRgb = lerpRgb(this.pal[0], this.pal[1], 0.55);
+    } else {
+      rockRgb = lerpRgb(this.pal[0], this.pal[1], 0.35);
+    }
+    const rockDarkRgb = [rockRgb[0] * 0.68, rockRgb[1] * 0.68, rockRgb[2] * 0.68];
 
-    const anchors = this.mountains.length > 0 ? this.mountains.slice(0, 3) : null;
-    const count = anchors ? anchors.length : 2;
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(...rockRgb),
+      roughness: 0.96,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const innerMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(...rockDarkRgb),
+      roughness: 1.0,
+      metalness: 0.0,
+      flatShading: true,
+    });
+    const shadowMat = new THREE.MeshBasicMaterial({ color: 0x050608 });
 
+    const count = 2 + (rng() < 0.5 ? 1 : 0);
     for (let i = 0; i < count; i++) {
-      let cx, cz, yaw;
-      if (anchors) {
-        const [mx, mz, mr] = anchors[i];
-        const ang = Math.atan2(-mz, -mx); // face toward spawn so players can spot them!
-        cx = mx + Math.cos(ang) * (mr * 0.72);
-        cz = mz + Math.sin(ang) * (mr * 0.72);
-        yaw = Math.atan2(mx - cx, mz - cz);
-      } else {
-        const ang = rng() * TAU;
-        const dist = 48 + rng() * 55;
-        cx = Math.cos(ang) * dist;
-        cz = Math.sin(ang) * dist;
-        yaw = Math.atan2(-cx, -cz);
+      // Pick a reasonably flat-ish spot around the player so the grotto sits naturally on the ground
+      let cx = 0, cz = 0, cy = 0, bestSlope = Infinity;
+      for (let attempt = 0; attempt < 18; attempt++) {
+        const ang = (i / count) * TAU + rng() * 1.1;
+        const dist = 36 + rng() * 78;
+        const tx = Math.cos(ang) * dist;
+        const tz = Math.sin(ang) * dist;
+        const ty = this.sampleHeight(tx, tz);
+        if (this.kind === "oceanic" && ty < 1.2) continue;
+        const sx = Math.abs(this.sampleHeight(tx + 7, tz) - this.sampleHeight(tx - 7, tz));
+        const sz = Math.abs(this.sampleHeight(tx, tz + 7) - this.sampleHeight(tx, tz - 7));
+        const slope = sx + sz;
+        if (slope < bestSlope) {
+          bestSlope = slope;
+          cx = tx; cz = tz; cy = ty;
+        }
       }
-      const cy = this.sampleHeight(cx, cz);
       if (this.kind === "oceanic" && cy < 1.0) continue;
 
-      const group = new THREE.Group();
-      group.position.set(cx, cy - 0.5, cz);
-      group.rotation.y = yaw;
+      this.caveZones.push([cx, cz, 14.0]);
 
-      // Exterior arched rock hood / cave entrance
-      const archGeo = new THREE.CylinderGeometry(5.5, 6.8, 16, 14, 1, true, 0, Math.PI);
-      archGeo.rotateZ(Math.PI * 0.5);
-      archGeo.rotateY(Math.PI * 0.5);
-      const arch = new THREE.Mesh(archGeo, shellMat);
-      arch.position.set(0, 0.2, -6.0);
-      group.add(arch);
+      const yaw = Math.atan2(-cx, -cz) + (rng() - 0.5) * 0.6;
+      const g = new THREE.Group();
+      g.position.set(cx, cy, cz);
+      g.rotation.y = yaw;
 
-      // Recessed dark cavern back wall deep inside so you can walk inside!
-      const backGeo = new THREE.CircleGeometry(5.6, 14, 0, Math.PI);
-      const back = new THREE.Mesh(backGeo, darkMat);
-      back.position.set(0, 0.2, -13.8);
-      group.add(back);
+      // Helper to convert local (lx, lz) into world ground height delta relative to cy
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+      const localGround = (lx, lz) => {
+        const wx = cx + lx * cosY + lz * sinY;
+        const wz = cz - lx * sinY + lz * cosY;
+        return this.sampleHeight(wx, wz) - cy;
+      };
 
-      // Ground rock lip framing the cave opening
-      const moundGeo = new THREE.SphereGeometry(7.2, 12, 8);
-      moundGeo.scale(1.35, 0.88, 1.0);
-      const mound = new THREE.Mesh(moundGeo, shellMat);
-      mound.position.set(0, 0.8, -11.5);
-      group.add(mound);
+      // Massive organic rocky back hill forming the solid cavern mass (buried deep)
+      const backH = localGround(0, -10.5);
+      const backRock = new THREE.Mesh(
+        makeOrganicRockGeo(10.5, 1, this.seed + i * 71 + 1, 1.35, 0.92, 1.05),
+        rockMat
+      );
+      backRock.position.set(0, backH + 2.2, -10.8);
+      g.add(backRock);
 
-      this.scene.add(group);
+      // Left & right thick flanking stone pillars deeply sunk into the slope
+      const leftH = localGround(-6.2, -2.5);
+      const leftPillar = new THREE.Mesh(
+        makeOrganicRockGeo(5.8, 1, this.seed + i * 71 + 2, 0.92, 1.12, 1.35),
+        rockMat
+      );
+      leftPillar.position.set(-6.2, leftH + 1.8, -2.8);
+      g.add(leftPillar);
+
+      const rightH = localGround(6.2, -2.5);
+      const rightPillar = new THREE.Mesh(
+        makeOrganicRockGeo(5.8, 1, this.seed + i * 71 + 3, 0.92, 1.12, 1.35),
+        rockMat
+      );
+      rightPillar.position.set(6.2, rightH + 1.8, -2.8);
+      g.add(rightPillar);
+
+      // Heavy overhanging stone lintel bridging both pillars into a natural arch
+      const archY = Math.max(leftH, rightH) + 6.4;
+      const roof = new THREE.Mesh(
+        makeOrganicRockGeo(6.8, 1, this.seed + i * 71 + 4, 1.55, 0.56, 1.25),
+        rockMat
+      );
+      roof.position.set(0, archY, -4.6);
+      g.add(roof);
+
+      // Secondary rocky shoulder mounds wrapping around the sides for seamless blending
+      const sideL = new THREE.Mesh(
+        makeOrganicRockGeo(6.0, 1, this.seed + i * 71 + 5, 1.1, 0.65, 1.2),
+        innerMat
+      );
+      sideL.position.set(-9.5, localGround(-9.5, -6.5) + 0.4, -6.5);
+      g.add(sideL);
+
+      const sideR = new THREE.Mesh(
+        makeOrganicRockGeo(6.0, 1, this.seed + i * 71 + 6, 1.1, 0.65, 1.2),
+        innerMat
+      );
+      sideR.position.set(9.5, localGround(9.5, -6.5) + 0.4, -6.5);
+      g.add(sideR);
+
+      // Deep dark recessed cave interior backdrop (you can walk right up under the arch)
+      const backDark = new THREE.Mesh(new THREE.CircleGeometry(5.6, 14), shadowMat);
+      backDark.position.set(0, Math.min(leftH, rightH) + 2.4, -7.8);
+      g.add(backDark);
+
+      // Darkened stone entry floor apron embedded flush with terrain
+      const floorGeo = new THREE.PlaneGeometry(11.0, 11.0);
+      floorGeo.rotateX(-Math.PI * 0.5);
+      const floor = new THREE.Mesh(floorGeo, innerMat);
+      floor.position.set(0, localGround(0, -3.5) + 0.08, -3.5);
+      g.add(floor);
+
+      this.scene.add(g);
     }
   }
 
@@ -643,6 +764,17 @@ export class SurfaceWorld {
       const x = (rng() - 0.5) * this.worldSize * 0.86;
       const z = (rng() - 0.5) * this.worldSize * 0.86;
       if (Math.hypot(x, z) < 9.0) continue;
+
+      // Keep trees clear of cave grottoes
+      let inCave = false;
+      for (const [cx, cz, cr] of this.caveZones) {
+        if (Math.hypot(x - cx, z - cz) < cr + 2.5) {
+          inCave = true;
+          break;
+        }
+      }
+      if (inCave) continue;
+
       const y = this.sampleHeight(x, z);
       if (y < 0.7 || y > 26.0) continue; // keep out of water & off snowy peaks
       const sc = 0.75 + rng() * 0.85;
