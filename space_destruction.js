@@ -577,80 +577,58 @@ const COSMIC_BLADE_FRAG = `
   varying vec3 vPos;
 
   float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
+    p = fract(p * vec2(127.1, 311.7));
     p += dot(p, p + 45.32);
     return fract(p.x * p.y);
   }
-
-  void main() {
-    // Normalize blade coordinates
-    float yNorm = clamp((vPos.y + 0.22) / 0.78, 0.0, 1.0);
-    float centerDist = abs(vPos.x);
-
-    // Rich galactic gradient: electric cyan near guard -> royal cosmic blue -> deep violet toward tip
-    vec3 cCyan = vec3(0.08, 0.85, 1.0);
-    vec3 cBlue = vec3(0.22, 0.25, 1.0);
-    vec3 cViolet = vec3(0.62, 0.16, 1.0);
-    vec3 col = mix(cCyan, cBlue, smoothstep(0.08, 0.58, yNorm));
-    col = mix(col, cViolet, smoothstep(0.45, 0.96, yNorm));
-
-    // Bright glowing white-violet-cyan energy ridge down the exact center
-    float core = exp(-centerDist * centerDist * 3800.0);
-    vec3 coreCol = mix(vec3(0.55, 0.95, 1.0), vec3(1.0, 0.65, 1.0), sin(yNorm * 7.0 - uTime * 3.0) * 0.5 + 0.5);
-    col += coreCol * core * 1.65;
-
-    // Subtle twinkling starfield inside the blade
-    vec2 cell = floor(vPos.xy * 95.0);
-    float h = hash(cell);
-    float star = step(0.955, h) * (0.55 + 0.45 * sin(uTime * 5.0 + h * 40.0));
-    col += vec3(0.95, 0.92, 1.0) * star * 1.4;
-
-    // Sparkling pink/white nodes along the center seam
-    float node = exp(-pow(fract(yNorm * 4.5 + uTime * 0.2) - 0.5, 2.0) * 90.0) * exp(-centerDist * 55.0);
-    col += vec3(1.0, 0.55, 0.98) * node * 0.9;
-
-    // Glowing cyan outer rim
-    float rim = smoothstep(0.042, 0.082, centerDist);
-    col = mix(col, vec3(0.42, 0.96, 1.0), rim * 0.65);
-
-    gl_FragColor = vec4(col * 1.18, clamp(0.96 * uFade, 0.0, 1.0));
-  }
-`;
-
-const COSMIC_ORB_FRAG = `
-  uniform float uTime;
-  uniform float uFade;
-  varying vec2 vUv;
-  varying vec3 vPos;
-
-  float hash(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.1);
-    return fract(p.x * p.y);
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
   }
 
   void main() {
-    float r = length(vPos.xy);
-    float glow = exp(-r * r * 140.0);
-    vec3 cOuter = vec3(0.24, 0.05, 0.42);
-    vec3 cMid = vec3(0.68, 0.14, 1.0);
-    vec3 cHot = vec3(1.0, 0.62, 1.0);
-    vec3 col = mix(cOuter, cMid, smoothstep(0.11, 0.04, r));
-    col = mix(col, cHot, glow);
+    float yNorm = clamp((vPos.y + 0.24) / 0.84, 0.0, 1.0);
+    float halfW = mix(0.042, 0.004, yNorm);
+    float edgeT = clamp(abs(vPos.x) / max(0.005, halfW), 0.0, 1.0);
 
-    // Inner swirling stars
-    vec2 cell = floor(vPos.xy * 120.0 + uTime * 0.4);
+    // Nebula cloud swirls inside the dark blade
+    float neb = noise(vec2(vPos.x * 26.0, vPos.y * 12.0 - uTime * 0.25)) * 0.65
+              + noise(vec2(vPos.x * 52.0 + 3.1, vPos.y * 24.0 + uTime * 0.18)) * 0.35;
+
+    // Deep dark obsidian base -> royal purple cosmic nebula -> bright violet veins
+    vec3 cObsidian = vec3(0.05, 0.03, 0.08);
+    vec3 cPurple   = vec3(0.32, 0.12, 0.56);
+    vec3 cViolet   = vec3(0.72, 0.36, 1.00);
+    vec3 col = mix(cObsidian, cPurple, smoothstep(0.22, 0.82, neb) * (1.0 - edgeT * 0.6));
+
+    // Glowing wavy violet lightning veins down the center of the blade
+    float veinWave = sin(vPos.y * 22.0 + neb * 4.5 - uTime * 1.4) * 0.008;
+    float vein = exp(-pow((vPos.x - veinWave) * 165.0, 2.0));
+    col += cViolet * vein * 1.15;
+
+    // Dark forged steel outer bevel edge with subtle lavender sheen
+    col = mix(col, vec3(0.14, 0.10, 0.22), smoothstep(0.68, 0.96, edgeT));
+    col += vec3(0.55, 0.28, 0.92) * smoothstep(0.86, 1.0, edgeT) * 0.55;
+
+    // Tiny twinkling white & golden-yellow stars scattered inside the blade (like image_4dc39b.png!)
+    vec2 cell = floor(vPos.xy * 135.0);
     float h = hash(cell);
-    float s = step(0.96, h) * (0.5 + 0.5 * sin(uTime * 6.0 + h * 30.0));
-    col += vec3(0.9, 0.85, 1.0) * s * 1.3;
+    float star = step(0.968, h) * (0.55 + 0.45 * sin(uTime * 5.0 + h * 40.0));
+    vec3 starCol = (h > 0.986) ? vec3(1.0, 0.88, 0.42) : vec3(0.96, 0.92, 1.0);
+    col += starCol * star * 1.75 * (1.0 - edgeT * 0.5);
 
-    gl_FragColor = vec4(col * 1.25, clamp(0.96 * uFade, 0.0, 1.0));
+    gl_FragColor = vec4(col * 1.18, clamp(0.98 * uFade, 0.0, 1.0));
   }
 `;
 
 function buildSwordMesh() {
-  // Normalized unit height (~1.0), scaled to 6.0 * R (3x target diameter)
-  // Blade points UP (+Y); guard orb sits around y = -0.18; pommel at y = -0.52.
+  // Sleek dark obsidian & purple-nebula cosmic longsword (matching image_4dc39b.png!)
+  // Normalized unit height (~1.1), scaled to 6.0 * R (3x target diameter)
   const group = new THREE.Group();
   const fadeMats = [];
   const shaderMats = [];
@@ -669,7 +647,7 @@ function buildSwordMesh() {
     return m;
   };
 
-  // Main cosmic starry blade
+  // Long, slender, razor-tapered double-edged blade (y = -0.24 up to tip +0.60)
   const bladeMat = new THREE.ShaderMaterial({
     vertexShader: COSMIC_BLADE_VERT,
     fragmentShader: COSMIC_BLADE_FRAG,
@@ -681,110 +659,98 @@ function buildSwordMesh() {
   shaderMats.push(bladeMat);
 
   const bladeShape = new THREE.Shape();
-  bladeShape.moveTo(0, 0.56);       // sharp crystalline tip
-  bladeShape.lineTo(0.058, 0.34);
-  bladeShape.lineTo(0.072, 0.14);
-  bladeShape.lineTo(0.048, -0.06);
-  bladeShape.lineTo(-0.048, -0.06);
-  bladeShape.lineTo(-0.072, 0.14);
-  bladeShape.lineTo(-0.058, 0.34);
+  bladeShape.moveTo(0, 0.60);        // long razor tip
+  bladeShape.lineTo(0.022, 0.16);
+  bladeShape.lineTo(0.038, -0.14);
+  bladeShape.lineTo(0.056, -0.22);   // jagged flared shoulder
+  bladeShape.lineTo(0.032, -0.24);
+  bladeShape.lineTo(-0.032, -0.24);
+  bladeShape.lineTo(-0.056, -0.22);
+  bladeShape.lineTo(-0.038, -0.14);
+  bladeShape.lineTo(-0.022, 0.16);
   bladeShape.closePath();
-  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.008, bevelSegments: 2 });
-  bladeGeo.translate(0, 0, -0.009);
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.012, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.004, bevelSegments: 2 });
+  bladeGeo.translate(0, 0, -0.006);
   const blade = new THREE.Mesh(bladeGeo, bladeMat);
   blade.frustumCulled = false; blade.renderOrder = 16;
   group.add(blade);
 
-  // Soft outer cyan-violet aura behind blade
+  // Subtle violet aura along the blade
   const auraShape = new THREE.Shape();
-  auraShape.moveTo(0, 0.60);
-  auraShape.lineTo(0.088, 0.34);
-  auraShape.lineTo(0.098, 0.14);
-  auraShape.lineTo(0.075, -0.09);
-  auraShape.lineTo(-0.075, -0.09);
-  auraShape.lineTo(-0.098, 0.14);
-  auraShape.lineTo(-0.088, 0.34);
+  auraShape.moveTo(0, 0.625);
+  auraShape.lineTo(0.036, 0.16);
+  auraShape.lineTo(0.054, -0.16);
+  auraShape.lineTo(0.068, -0.24);
+  auraShape.lineTo(-0.068, -0.24);
+  auraShape.lineTo(-0.054, -0.16);
+  auraShape.lineTo(-0.036, 0.16);
   auraShape.closePath();
-  const aura = new THREE.Mesh(new THREE.ShapeGeometry(auraShape), mkMat(0x52b8ff, 0.36, true));
-  aura.position.z = -0.01;
+  const aura = new THREE.Mesh(new THREE.ShapeGeometry(auraShape), mkMat(0x7d32ff, 0.28, true));
+  aura.position.z = -0.008;
   aura.frustumCulled = false; aura.renderOrder = 15;
   group.add(aura);
 
-  // Feathered dark-indigo wing barbs flanking the lower blade
+  // Dark obsidian curved horned crossguard (sweeping outward & upward like crescent horns)
   for (const s of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const fShape = new THREE.Shape();
-      const y0 = 0.02 + i * 0.065;
-      fShape.moveTo(s * 0.032, y0);
-      fShape.lineTo(s * (0.115 - i * 0.016), y0 + 0.085);
-      fShape.lineTo(s * (0.082 - i * 0.010), y0 + 0.012);
-      fShape.closePath();
-      const fMesh = new THREE.Mesh(new THREE.ShapeGeometry(fShape), mkMat(i === 0 ? 0x24134a : 0x160c38, 0.96));
-      fMesh.position.z = 0.012;
-      fMesh.frustumCulled = false; fMesh.renderOrder = 17;
-      group.add(fMesh);
-    }
+    const hornShape = new THREE.Shape();
+    hornShape.moveTo(0, -0.24);
+    hornShape.quadraticCurveTo(s * 0.085, -0.26, s * 0.145, -0.19);
+    hornShape.quadraticCurveTo(s * 0.095, -0.29, 0, -0.30);
+    hornShape.closePath();
+    const hornGeo = new THREE.ExtrudeGeometry(hornShape, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.004, bevelSegments: 1 });
+    hornGeo.translate(0, 0, -0.011);
+    const horn = new THREE.Mesh(hornGeo, mkMat(0x14101c, 0.99));
+    horn.frustumCulled = false; horn.renderOrder = 17;
+    group.add(horn);
+
+    // Small lower guard spike
+    const spikeShape = new THREE.Shape();
+    spikeShape.moveTo(s * 0.028, -0.27);
+    spikeShape.lineTo(s * 0.065, -0.315);
+    spikeShape.lineTo(s * 0.020, -0.305);
+    spikeShape.closePath();
+    const spike = new THREE.Mesh(new THREE.ShapeGeometry(spikeShape), mkMat(0x181224, 0.98));
+    spike.position.z = 0.012;
+    spike.frustumCulled = false; spike.renderOrder = 17;
+    group.add(spike);
   }
 
-  // Huge sculpted cosmic orb guard with purple nebula heart
-  const orbMat = new THREE.ShaderMaterial({
-    vertexShader: COSMIC_BLADE_VERT,
-    fragmentShader: COSMIC_ORB_FRAG,
-    uniforms: { uTime: { value: 0 }, uFade: { value: 1.0 } },
-    transparent: true,
-    side: THREE.DoubleSide,
-  });
-  shaderMats.push(orbMat);
-  const orb = new THREE.Mesh(new THREE.CircleGeometry(0.112, 32), orbMat);
-  orb.position.set(0, -0.18, 0.02);
-  orb.frustumCulled = false; orb.renderOrder = 18;
-  group.add(orb);
+  // Sculpted dark guard hub with glowing purple rune core
+  const hub = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.068, 0.036), mkMat(0x181222, 0.99));
+  hub.position.set(0, -0.265, 0);
+  hub.frustumCulled = false; hub.renderOrder = 17;
+  group.add(hub);
 
-  // Glowing violet-magenta energy halo ring around the guard orb
-  const halo = new THREE.Mesh(new THREE.RingGeometry(0.115, 0.178, 40), mkMat(0xc56bff, 0.55, true));
-  halo.position.set(0, -0.18, 0.01);
-  halo.frustumCulled = false; halo.renderOrder = 15;
-  group.add(halo);
+  const hubGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.020, 0), mkMat(0xb65cff, 0.95, true));
+  hubGem.position.set(0, -0.265, 0.020);
+  hubGem.frustumCulled = false; hubGem.renderOrder = 18;
+  group.add(hubGem);
 
-  // Dark claw-like obsidian horns curving around the guard orb
-  for (const s of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const cShape = new THREE.Shape();
-      const spread = 0.105 + i * 0.024;
-      const yTop = -0.10 - i * 0.035;
-      cShape.moveTo(s * 0.06, yTop);
-      cShape.quadraticCurveTo(s * (spread + 0.055), yTop - 0.07, s * (spread - 0.01), yTop - 0.17);
-      cShape.lineTo(s * (spread - 0.03), yTop - 0.07);
-      cShape.closePath();
-      const cMesh = new THREE.Mesh(new THREE.ShapeGeometry(cShape), mkMat(0x1f0f36, 0.96));
-      cMesh.position.z = 0.025;
-      cMesh.frustumCulled = false; cMesh.renderOrder = 17;
-      group.add(cMesh);
-    }
-  }
-
-  // Luminous violet-cyan hilt
-  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.020, 0.21, 10), mkMat(0x9a6dff, 0.92));
-  hilt.position.set(0, -0.35, 0);
+  // Dark ribbed longsword hilt / grip
+  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.015, 0.21, 10), mkMat(0x120e18, 0.99));
+  hilt.position.set(0, -0.39, 0);
   hilt.frustumCulled = false; hilt.renderOrder = 16;
   group.add(hilt);
 
-  // Pointed electric-blue diamond/arrow pommel + tiny barbs
-  const pomShape = new THREE.Shape();
-  pomShape.moveTo(0, -0.54);
-  pomShape.lineTo(0.052, -0.45);
-  pomShape.lineTo(0, -0.42);
-  pomShape.lineTo(-0.052, -0.45);
-  pomShape.closePath();
-  const pommel = new THREE.Mesh(new THREE.ShapeGeometry(pomShape), mkMat(0x3ad8ff, 0.96, true));
-  pommel.position.z = 0.01;
+  // Glowing purple accent rings wrapped along the grip
+  for (let i = 0; i < 4; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0038, 6, 16), mkMat(0x9b44ff, 0.9, true));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.set(0, -0.315 - i * 0.042, 0);
+    ring.frustumCulled = false; ring.renderOrder = 17;
+    group.add(ring);
+  }
+
+  // Angled dark metallic pommel with glowing violet gem
+  const pommel = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.020, 0.042, 6), mkMat(0x14101c, 0.99));
+  pommel.position.set(0, -0.505, 0);
   pommel.frustumCulled = false; pommel.renderOrder = 17;
   group.add(pommel);
 
-  const pomCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), mkMat(0xffffff, 0.95, true));
-  pomCore.position.set(0, -0.46, 0.02);
-  pomCore.frustumCulled = false; pomCore.renderOrder = 18;
-  group.add(pomCore);
+  const pomGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.016, 0), mkMat(0xb866ff, 0.95, true));
+  pomGem.position.set(0, -0.515, 0.018);
+  pomGem.frustumCulled = false; pomGem.renderOrder = 18;
+  group.add(pomGem);
 
   group.userData = { fadeMats, shaderMats };
   group.frustumCulled = false;
@@ -1319,21 +1285,27 @@ export class SpaceDestruction {
         const hg = new THREE.Group();
         hg.frustumCulled = false;
 
-        // Real planet/star mesh hemisphere via runtime slice shader patch
         const matClone = srcMat.clone();
+        matClone.transparent = true;
+        matClone.side = THREE.DoubleSide;
+
+        let mesh;
         if (matClone.isShaderMaterial) {
+          // Planets with custom GLSL ShaderMaterial: slice cleanly via uSlice uniforms
           ensureSliceableMaterial(matClone);
           matClone.uniforms.uSliceOn = { value: 1.0 };
           matClone.uniforms.uSliceDir = { value: isRight ? splitRightLocal.clone().negate() : splitRightLocal.clone() };
           matClone.uniforms.uSliceCut = { value: 0.0 };
+          mesh = new THREE.Mesh(srcGeo, matClone);
+          mesh.scale.setScalar(R);
+          mesh.quaternion.copy(qCam.clone().invert().multiply(worldQ));
+        } else {
+          // Sun / MeshBasicMaterial bodies: build a TRUE half-sphere geometry along the exact YZ cut seam!
+          // (x <= 0 for Left, x >= 0 for Right — NEVER makes two full suns!)
+          const phiStart = isRight ? -Math.PI * 0.5 : Math.PI * 0.5;
+          const halfGeo = new THREE.SphereGeometry(R, 48, 28, phiStart, Math.PI, 0, Math.PI);
+          mesh = new THREE.Mesh(halfGeo, matClone);
         }
-        matClone.transparent = true;
-        matClone.side = THREE.DoubleSide;
-
-        const mesh = new THREE.Mesh(srcGeo, matClone);
-        mesh.scale.setScalar(R);
-        // Align planet orientation with its real rotation relative to halvesGroup (which uses qCam)
-        mesh.quaternion.copy(qCam.clone().invert().multiply(worldQ));
         mesh.frustumCulled = false;
         hg.add(mesh);
 
