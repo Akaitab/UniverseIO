@@ -279,6 +279,87 @@ export class SurfaceWorld {
     this._syncCamera();
   }
 
+  syncOceanBlasts() {
+    if (!this._oceanUniforms) return;
+    const list = this.terrainCfg.blastCraters || [];
+    const maxCraters = 40;
+    const start = Math.max(0, list.length - maxCraters);
+    const count = list.length - start;
+    this._oceanUniforms.uBlastCount.value = count;
+    for (let i = 0; i < count; i++) {
+      const bc = list[start + i];
+      this._oceanUniforms.uBlastCenters.value[i].set(bc.dx, bc.dy, bc.dz);
+      this._oceanUniforms.uBlastRadii.value[i] = bc.r;
+    }
+  }
+
+  _isInsideBlastCrater(dx, dy, dz) {
+    const list = this.terrainCfg.blastCraters;
+    if (!list || list.length === 0) return false;
+    for (let i = 0; i < list.length; i++) {
+      const bc = list[i];
+      const dot = dx * bc.dx + dy * bc.dy + dz * bc.dz;
+      if (dot > Math.cos(bc.r * 1.18)) return true;
+    }
+    return false;
+  }
+
+  destroyPropsInRadius(up, angRad) {
+    const cosThresh = Math.cos(angRad);
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    if (this._rocksData) {
+      let dirty = false;
+      for (let i = 0; i < this._rocksData.items.length; i++) {
+        const it = this._rocksData.items[i];
+        if (!it.alive) continue;
+        if (it.dir.dot(up) > cosThresh) {
+          it.alive = false;
+          this._rocksData.mesh.setMatrixAt(i, zero);
+          dirty = true;
+        }
+      }
+      if (dirty) this._rocksData.mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this._treesData) {
+      let dirty = false;
+      for (let i = 0; i < this._treesData.items.length; i++) {
+        const it = this._treesData.items[i];
+        if (!it.alive) continue;
+        if (it.dir.dot(up) > cosThresh) {
+          it.alive = false;
+          this._treesData.trunks.setMatrixAt(i, zero);
+          this._treesData.leaves.setMatrixAt(i, zero);
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        this._treesData.trunks.instanceMatrix.needsUpdate = true;
+        this._treesData.leaves.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  restoreAllProps() {
+    if (this._rocksData) {
+      for (let i = 0; i < this._rocksData.items.length; i++) {
+        const it = this._rocksData.items[i];
+        it.alive = true;
+        this._rocksData.mesh.setMatrixAt(i, it.matrix);
+      }
+      this._rocksData.mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this._treesData) {
+      for (let i = 0; i < this._treesData.items.length; i++) {
+        const it = this._treesData.items[i];
+        it.alive = true;
+        this._treesData.trunks.setMatrixAt(i, it.matrix);
+        this._treesData.leaves.setMatrixAt(i, it.matrix);
+      }
+      this._treesData.trunks.instanceMatrix.needsUpdate = true;
+      this._treesData.leaves.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   _groundRadiusAtDir(dx, dy, dz) {
     const h = sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0).height;
     return this.radius + h * this.heightScale;
@@ -366,6 +447,14 @@ export class SurfaceWorld {
     this.lod.warmImmediate(this.pos, 8);
 
     if (this.kind === "oceanic") {
+      const maxCraters = 40;
+      const centers = Array.from({ length: maxCraters }, () => new THREE.Vector3(0, 1, 0));
+      const radii = new Float32Array(maxCraters);
+      this._oceanUniforms = {
+        uBlastCount: { value: 0 },
+        uBlastCenters: { value: centers },
+        uBlastRadii: { value: radii },
+      };
       const wGeo = new THREE.SphereGeometry(this.radius + this.oceanAlt, 64, 48);
       const wMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(this.pal[0][0] + 0.04, this.pal[0][1] + 0.10, this.pal[0][2] + 0.18),
@@ -374,6 +463,32 @@ export class SurfaceWorld {
         roughness: 0.16,
         metalness: 0.28,
       });
+      wMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uBlastCount = this._oceanUniforms.uBlastCount;
+        shader.uniforms.uBlastCenters = this._oceanUniforms.uBlastCenters;
+        shader.uniforms.uBlastRadii = this._oceanUniforms.uBlastRadii;
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\nvarying vec3 vOceanDir;")
+          .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvOceanDir = normalize(position);");
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+             varying vec3 vOceanDir;
+             uniform int uBlastCount;
+             uniform vec3 uBlastCenters[${maxCraters}];
+             uniform float uBlastRadii[${maxCraters}];`
+          )
+          .replace(
+            "#include <clipping_planes_fragment>",
+            `#include <clipping_planes_fragment>
+             for (int i = 0; i < ${maxCraters}; i++) {
+               if (i >= uBlastCount) break;
+               float d = dot(normalize(vOceanDir), uBlastCenters[i]);
+               if (d > cos(uBlastRadii[i] * 1.18)) discard;
+             }`
+          );
+      };
       this.scene.add(new THREE.Mesh(wGeo, wMat));
     }
 
@@ -485,6 +600,7 @@ export class SurfaceWorld {
     const yAxis = new THREE.Vector3(0, 1, 0);
     const dir = new THREE.Vector3();
     let placed = 0;
+    const rockItems = [];
 
     for (let i = 0; i < 900 && placed < maxRocks; i++) {
       if (hash2(i, 7, this.seed + 301) > dens * 0.55) continue;
@@ -505,11 +621,14 @@ export class SurfaceWorld {
       dummy.rotateY(hash2(i, 8, this.seed + 433) * TAU);
       dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix();
-      rocks.setMatrixAt(placed++, dummy.matrix);
+      rocks.setMatrixAt(placed, dummy.matrix);
+      rockItems.push({ dir: dir.clone(), matrix: dummy.matrix.clone(), alive: true });
+      placed++;
     }
     rocks.count = placed;
     rocks.instanceMatrix.needsUpdate = true;
     this.scene.add(rocks);
+    this._rocksData = { mesh: rocks, items: rockItems };
   }
 
   _buildEarthTrees() {
@@ -528,6 +647,7 @@ export class SurfaceWorld {
     const yAxis = new THREE.Vector3(0, 1, 0);
     const dir = new THREE.Vector3();
     let placed = 0;
+    const treeItems = [];
 
     for (let i = 0; i < 800 && placed < maxTrees; i++) {
       const ang = rng() * TAU;
@@ -545,6 +665,7 @@ export class SurfaceWorld {
       dummy.updateMatrix();
       trunks.setMatrixAt(placed, dummy.matrix);
       leaves.setMatrixAt(placed, dummy.matrix);
+      treeItems.push({ dir: dir.clone(), matrix: dummy.matrix.clone(), alive: true });
       placed++;
     }
     trunks.count = placed;
@@ -553,6 +674,7 @@ export class SurfaceWorld {
     leaves.instanceMatrix.needsUpdate = true;
     this.scene.add(trunks);
     this.scene.add(leaves);
+    this._treesData = { trunks, leaves, items: treeItems };
   }
 
   _computeDebugMetrics() {
@@ -685,7 +807,7 @@ export class SurfaceWorld {
     if (this._destEl) this._destEl.remove();
     const wrap = document.createElement("div");
     wrap.className = "hud-interactive";
-    wrap.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:45;display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:flex-end;max-width:440px;background:rgba(12,10,14,0.84);border:1px solid rgba(255,120,40,0.42);border-radius:10px;padding:7px 9px;backdrop-filter:blur(8px);font:600 10px/1 'Inter',system-ui,sans-serif;color:#ffe4d1;pointer-events:auto;";
+    wrap.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:45;display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:flex-end;max-width:480px;background:rgba(12,10,14,0.84);border:1px solid rgba(255,120,40,0.42);border-radius:10px;padding:7px 9px;backdrop-filter:blur(8px);font:600 10px/1 'Inter',system-ui,sans-serif;color:#ffe4d1;pointer-events:auto;";
 
     const mkBtn = (label, bg, border) => {
       const b = document.createElement("button");
@@ -696,39 +818,39 @@ export class SurfaceWorld {
       return b;
     };
 
+    const hint = document.createElement("span");
+    hint.textContent = "TAB: SWITCH · R: USE";
+    hint.style.cssText = "width:100%;text-align:right;font:600 9px/1 'Inter',sans-serif;letter-spacing:0.08em;color:#ffbb88;opacity:0.85;margin-bottom:2px;";
+    wrap.appendChild(hint);
+
     const wBtns = {};
     const updateActive = () => {
       for (const [id, b] of Object.entries(wBtns)) {
         const on = this.destruction.activeWeapon === id;
-        b.style.background = on
-          ? (id === "nuke" ? "rgba(255,190,0,0.88)" : "rgba(255,92,24,0.88)")
-          : "rgba(32,24,26,0.9)";
-        b.style.borderColor = on ? "#fff3a6" : "rgba(255,120,60,0.34)";
-        b.style.color = (on && id === "nuke") ? "#1a1100" : "#fff2e8";
+        const rainActive = id === "meteor_rain" && this.destruction.meteorRain;
+        b.style.background = rainActive
+          ? "rgba(235,44,18,0.95)"
+          : on
+            ? (id === "nuke" ? "rgba(255,190,0,0.90)" : "rgba(255,92,24,0.90)")
+            : "rgba(32,24,26,0.9)";
+        b.style.borderColor = (on || rainActive) ? "#fff3a6" : "rgba(255,120,60,0.34)";
+        b.style.color = (on && id === "nuke" && !rainActive) ? "#1a1100" : "#fff2e8";
+        if (id === "meteor_rain") b.textContent = rainActive ? "RAIN: ON" : "METEOR RAIN";
       }
     };
+    this._updateWeaponUI = updateActive;
 
     for (const def of Object.values(WEAPON_DEFS)) {
       const b = mkBtn(def.label, "rgba(32,24,26,0.9)", "rgba(255,120,60,0.34)");
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         this.destruction.setWeapon(def.id);
+        this.destruction.useCurrentWeapon();
         updateActive();
-        this.destruction.fireCurrent();
       });
       wBtns[def.id] = b;
       wrap.appendChild(b);
     }
-
-    const rainBtn = mkBtn("RAIN (R)", "rgba(50,26,18,0.9)", "rgba(255,140,60,0.45)");
-    rainBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const on = this.destruction.toggleMeteorRain();
-      rainBtn.style.background = on ? "rgba(235,68,24,0.92)" : "rgba(50,26,18,0.9)";
-      rainBtn.textContent = on ? "STOP RAIN (R)" : "RAIN (R)";
-    });
-    this._rainBtnEl = rainBtn;
-    wrap.appendChild(rainBtn);
 
     const resetBtn = mkBtn("RESET (C)", "rgba(24,32,48,0.9)", "rgba(120,170,255,0.4)");
     resetBtn.addEventListener("click", (e) => {
@@ -742,17 +864,26 @@ export class SurfaceWorld {
     this._destEl = wrap;
   }
 
+  cycleWeapon() {
+    if (!this.destruction) return;
+    this.destruction.cycleWeapon();
+    if (this._updateWeaponUI) this._updateWeaponUI();
+  }
+
+  useWeapon() {
+    if (!this.destruction) return;
+    this.destruction.useCurrentWeapon();
+    if (this._updateWeaponUI) this._updateWeaponUI();
+  }
+
   fireWeapon() {
-    if (this.destruction) this.destruction.fireCurrent();
+    this.useWeapon();
   }
 
   toggleMeteorRain() {
     if (!this.destruction) return;
-    const on = this.destruction.toggleMeteorRain();
-    if (this._rainBtnEl) {
-      this._rainBtnEl.style.background = on ? "rgba(235,68,24,0.92)" : "rgba(50,26,18,0.9)";
-      this._rainBtnEl.textContent = on ? "STOP RAIN (R)" : "RAIN (R)";
-    }
+    this.destruction.toggleMeteorRain();
+    if (this._updateWeaponUI) this._updateWeaponUI();
   }
 
   clearCraters() {
@@ -815,7 +946,8 @@ export class SurfaceWorld {
         .addScaledVector(this.forward, nf)
         .addScaledVector(this.right, ns)
         .normalize();
-      const angStep = (this.walkSpeed * dt) / (this.radius + this.alt);
+      const curSpeed = this.walkSpeed * (heldKeys["control"] ? 3.0 : 1.0);
+      const angStep = (curSpeed * dt) / (this.radius + this.alt);
       // Parallel transport both `up` and `forward` along great circle!
       const axis = new THREE.Vector3().crossVectors(this.up, move).normalize();
       this.up.applyAxisAngle(axis, angStep).normalize();
@@ -833,7 +965,9 @@ export class SurfaceWorld {
     this.velRad -= this.gravity * dt;
     this.alt += this.velRad * dt;
 
-    const floorAlt = Math.max(this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius, this.oceanAlt - 0.15) + this.eyeHeight;
+    const gAlt = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius;
+    const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
+    const floorAlt = (inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
     if (this.alt <= floorAlt) {
       this.alt = floorAlt;
       this.velRad = 0.0;

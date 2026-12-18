@@ -21,12 +21,15 @@ import * as THREE from "three";
 const TAU = Math.PI * 2.0;
 
 export const WEAPON_DEFS = {
-  meteor: { id: "meteor", label: "METEOR", craterR: 0.032, depth: 0.026, rimH: 0.008, scale: 18, shake: 0.85, fuse: 0.0, isNuke: false },
-  tnt1:   { id: "tnt1",   label: "TNT 1x", craterR: 0.020, depth: 0.016, rimH: 0.005, scale: 11, shake: 0.45, fuse: 0.55, isNuke: false },
-  tnt10:  { id: "tnt10",  label: "TNT 10x",craterR: 0.038, depth: 0.032, rimH: 0.010, scale: 22, shake: 1.15, fuse: 0.72, isNuke: false },
-  tnt100: { id: "tnt100", label: "TNT 100x",craterR: 0.068, depth: 0.056, rimH: 0.017, scale: 38, shake: 2.10, fuse: 0.90, isNuke: false },
-  nuke:   { id: "nuke",   label: "NUKE",   craterR: 0.115, depth: 0.090, rimH: 0.026, scale: 72, shake: 3.80, fuse: 1.25, isNuke: true },
+  meteor:      { id: "meteor",      label: "METEOR",       craterR: 0.050, depth: 0.044, rimH: 0.014, scale: 28, shake: 1.45, fuse: 0.0,  isNuke: false },
+  meteor_rain: { id: "meteor_rain", label: "METEOR RAIN",  craterR: 0.046, depth: 0.040, rimH: 0.012, scale: 25, shake: 1.20, fuse: 0.0,  isNuke: false, isRain: true },
+  tnt1:        { id: "tnt1",        label: "TNT 1x",       craterR: 0.032, depth: 0.028, rimH: 0.009, scale: 18, shake: 0.85, fuse: 0.55, isNuke: false },
+  tnt10:       { id: "tnt10",       label: "TNT 10x",      craterR: 0.062, depth: 0.054, rimH: 0.017, scale: 36, shake: 2.10, fuse: 0.72, isNuke: false },
+  tnt100:      { id: "tnt100",      label: "TNT 100x",     craterR: 0.105, depth: 0.092, rimH: 0.028, scale: 62, shake: 3.40, fuse: 0.90, isNuke: false },
+  nuke:        { id: "nuke",        label: "NUKE",         craterR: 0.175, depth: 0.145, rimH: 0.042, scale: 112, shake: 5.80, fuse: 1.25, isNuke: true },
 };
+
+export const WEAPON_ORDER = ["meteor", "meteor_rain", "tnt1", "tnt10", "tnt100", "nuke"];
 
 function makeStarburstTexture() {
   const s = 256;
@@ -163,14 +166,30 @@ export class DestructionSystem {
     if (WEAPON_DEFS[id]) this.activeWeapon = id;
   }
 
+  cycleWeapon() {
+    const idx = WEAPON_ORDER.indexOf(this.activeWeapon);
+    this.activeWeapon = WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length];
+    return this.activeWeapon;
+  }
+
   toggleMeteorRain() {
     this.meteorRain = !this.meteorRain;
     this._rainTimer = 0.05;
     return this.meteorRain;
   }
 
+  useCurrentWeapon() {
+    if (this.activeWeapon === "meteor_rain") {
+      return { rainToggled: true, rainOn: this.toggleMeteorRain() };
+    }
+    this.fireCurrent();
+    return { rainToggled: false, rainOn: this.meteorRain };
+  }
+
   clearCraters() {
     this.world.terrainCfg.blastCraters = [];
+    if (this.world.restoreAllProps) this.world.restoreAllProps();
+    if (this.world.syncOceanBlasts) this.world.syncOceanBlasts();
     this.world.lod.rebuildAll(this.world.pos);
     this.world._computeDebugMetrics();
     if (this.world._renderDebugStats) this.world._renderDebugStats();
@@ -200,7 +219,7 @@ export class DestructionSystem {
 
   fireCurrent() {
     const targetDir = this._aimDirOnSphere();
-    if (this.activeWeapon === "meteor") {
+    if (this.activeWeapon === "meteor" || this.activeWeapon === "meteor_rain") {
       this.spawnMeteor(targetDir, 1.0);
     } else {
       this.spawnCharge(targetDir, WEAPON_DEFS[this.activeWeapon]);
@@ -316,7 +335,13 @@ export class DestructionSystem {
       depth: def.depth * scaleMul,
       rimH: def.rimH * scaleMul,
     });
-    if (cfg.blastCraters.length > 60) cfg.blastCraters.shift();
+    if (cfg.blastCraters.length > 80) cfg.blastCraters.shift();
+    if (this.world.destroyPropsInRadius) {
+      this.world.destroyPropsInRadius(up, def.craterR * scaleMul * 1.45);
+    }
+    if (this.world.syncOceanBlasts) {
+      this.world.syncOceanBlasts();
+    }
     if (!cfg.isGas) {
       this.world.lod.rebuildAll(this.world.pos);
     }

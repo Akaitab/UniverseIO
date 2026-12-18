@@ -427,7 +427,7 @@ export class CameraRig {
       const tm = this.touchMove || { fwd: 0, strafe: 0, lift: 0 };
       const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0) + (tm.fwd || 0);
       const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0) + (tm.strafe || 0);
-      const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0) + (tm.lift || 0);
+      const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) + (tm.lift || 0);
       const fwd = this.forward, right = this.right, up = this.up;
       let dir = [
         fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,
@@ -437,7 +437,8 @@ export class CameraRig {
       const length = vNorm(dir);
       if (length > 1e-9) dir = vScale(dir, 1.0 / length);
       let mult = 1.0;
-      if (k["alt"]) mult = 0.12;
+      if (k["control"]) mult = 4.0;
+      else if (k["alt"]) mult = 0.12;
       const desired = this.speedKmS * mult;
       if (this.dynamicSpeedEnabled && this.dynamicSpeedCapKmS !== null && length > 1e-9) {
         const capped = Math.min(desired, this.dynamicSpeedCapKmS);
