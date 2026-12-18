@@ -673,6 +673,234 @@ export class CubeSphereLOD {
     }
   }
 
+
+  /**
+   * Instant 1-frame MOLTEN ZONE painting & slight basin depression.
+   * Turns a huge area into glowing orange/yellow lava with dark cooled crust veins.
+   */
+  deformMolten(dirX, dirY, dirZ, zoneR) {
+    const affectAng = zoneR * 1.35;
+    const cosAffect = Math.cos(Math.min(Math.PI, affectAng));
+    const hScale = this.heightScale;
+
+    for (const [key, mesh] of this.meshes.entries()) {
+      const geo = mesh.geometry;
+      const bs = geo.boundingSphere;
+      if (bs) {
+        const bl = Math.hypot(bs.center.x, bs.center.y, bs.center.z) || 1;
+        const bDot = (bs.center.x * dirX + bs.center.y * dirY + bs.center.z * dirZ) / bl;
+        const bAng = Math.min(Math.PI, bs.radius / Math.max(1, this.radius));
+        if (bDot < Math.cos(Math.min(Math.PI, affectAng + bAng + 0.05))) continue;
+      }
+
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color;
+      if (!posAttr || !colAttr) continue;
+      const pos = posAttr.array;
+      const col = colAttr.array;
+      let touched = false;
+
+      for (let i = 0; i < pos.length; i += 3) {
+        const px = pos[i], py = pos[i + 1], pz = pos[i + 2];
+        const rLen = Math.hypot(px, py, pz) || 1;
+        const vx = px / rLen, vy = py / rLen, vz = pz / rLen;
+        const dot = vx * dirX + vy * dirY + vz * dirZ;
+        if (dot < cosAffect) continue;
+
+        const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
+        const d = ang / zoneR;
+        if (d > 1.25) continue;
+
+        // Slight molten basin sink so lava pools naturally
+        if (d < 0.95) {
+          const pool = Math.cos(d / 0.95 * Math.PI * 0.5);
+          const dh = -0.020 * pool * pool;
+          const sc = Math.max(10, rLen + dh * hScale) / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+        }
+
+        // Procedural glowing lava & cooled basalt crust pattern
+        const v1 = Math.sin(vx * 78 + vy * 52 + vz * 64) * Math.cos(vz * 91 - vx * 44);
+        const v2 = Math.sin(vy * 130 - vz * 88 + vx * 112);
+        const crust = Math.abs(v1 * 0.65 + v2 * 0.35);
+        const blend = d < 0.82 ? 1.0 : Math.max(0.0, (1.25 - d) / 0.43);
+
+        let lr, lg, lb;
+        if (d > 0.95) {
+          // Charred dark basalt rim
+          lr = 0.14; lg = 0.09; lb = 0.07;
+        } else if (crust < 0.22) {
+          // White-hot incandescent magma cracks
+          lr = 1.0; lg = 0.92; lb = 0.32;
+        } else if (crust < 0.48) {
+          // Bright molten orange
+          lr = 1.0; lg = 0.36; lb = 0.02;
+        } else {
+          // Glowing crimson-dark cooled slag crust
+          lr = 0.34; lg = 0.08; lb = 0.03;
+        }
+
+        col[i]     += (lr - col[i]) * blend;
+        col[i + 1] += (lg - col[i + 1]) * blend;
+        col[i + 2] += (lb - col[i + 2]) * blend;
+        touched = true;
+      }
+
+      if (touched) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Instant 1-frame EARTHQUAKE massive jagged branching fault cracks.
+   */
+  deformQuake(dirX, dirY, dirZ, quakeR, segments) {
+    const affectAng = quakeR * 1.25;
+    const cosAffect = Math.cos(Math.min(Math.PI, affectAng));
+    const hScale = this.heightScale;
+
+    for (const [key, mesh] of this.meshes.entries()) {
+      const geo = mesh.geometry;
+      const bs = geo.boundingSphere;
+      if (bs) {
+        const bl = Math.hypot(bs.center.x, bs.center.y, bs.center.z) || 1;
+        const bDot = (bs.center.x * dirX + bs.center.y * dirY + bs.center.z * dirZ) / bl;
+        const bAng = Math.min(Math.PI, bs.radius / Math.max(1, this.radius));
+        if (bDot < Math.cos(Math.min(Math.PI, affectAng + bAng + 0.05))) continue;
+      }
+
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color;
+      if (!posAttr || !colAttr) continue;
+      const pos = posAttr.array;
+      const col = colAttr.array;
+      let touched = false;
+
+      for (let i = 0; i < pos.length; i += 3) {
+        const px = pos[i], py = pos[i + 1], pz = pos[i + 2];
+        const rLen = Math.hypot(px, py, pz) || 1;
+        const vx = px / rLen, vy = py / rLen, vz = pz / rLen;
+        if (vx * dirX + vy * dirY + vz * dirZ < cosAffect) continue;
+
+        let maxCrack = 0;
+        let maxLip = 0;
+        for (let s = 0; s < segments.length; s++) {
+          const seg = segments[s];
+          // Closest point on chord segment (ax,ay,az) -> (bx,by,bz)
+          const abx = seg.bx - seg.ax, aby = seg.by - seg.ay, abz = seg.bz - seg.az;
+          const ab2 = abx * abx + aby * aby + abz * abz || 1e-8;
+          const t = Math.max(0, Math.min(1, ((vx - seg.ax) * abx + (vy - seg.ay) * aby + (vz - seg.az) * abz) / ab2));
+          const cx = seg.ax + abx * t, cy = seg.ay + aby * t, cz = seg.az + abz * t;
+          const dist = Math.hypot(vx - cx, vy - cy, vz - cz);
+          if (dist < seg.w) {
+            const c = 1.0 - dist / seg.w;
+            maxCrack = Math.max(maxCrack, c * c);
+          } else if (dist < seg.w * 2.1) {
+            const lip = 1.0 - (dist - seg.w) / (seg.w * 1.1);
+            maxLip = Math.max(maxLip, lip * 0.65);
+          }
+        }
+
+        if (maxCrack > 0.01) {
+          const dh = -0.11 * maxCrack;
+          const sc = Math.max(10, rLen + dh * hScale) / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+          // Deep shadowed dark rocky chasm + faint magma hint at deepest bottom
+          const deepGlow = maxCrack > 0.85 ? (maxCrack - 0.85) * 3.5 : 0;
+          const tr = 0.06 + deepGlow * 0.55;
+          const tg = 0.045 + deepGlow * 0.14;
+          const tb = 0.04;
+          col[i]     += (tr - col[i]) * Math.min(1, maxCrack * 1.3);
+          col[i + 1] += (tg - col[i + 1]) * Math.min(1, maxCrack * 1.3);
+          col[i + 2] += (tb - col[i + 2]) * Math.min(1, maxCrack * 1.3);
+          touched = true;
+        } else if (maxLip > 0.02) {
+          const dh = 0.014 * maxLip;
+          const sc = Math.max(10, rLen + dh * hScale) / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+          col[i]     *= (1 - maxLip * 0.22);
+          col[i + 1] *= (1 - maxLip * 0.25);
+          col[i + 2] *= (1 - maxLip * 0.28);
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        this.cache.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Instant 1-frame TUNNEL BORE excavation: clears vertices smoothly down to
+   * targetR around the player direction so you can tunnel through mountains
+   * in any direction without ever falling infinitely!
+   */
+  deformBore(dirX, dirY, dirZ, boreAngR, targetFloorR) {
+    const cosAffect = Math.cos(Math.min(Math.PI, boreAngR * 1.25));
+    const bedrockR = Math.max(200, this.radius - 180);
+    const clampedFloorR = Math.max(bedrockR, targetFloorR);
+
+    for (const [key, mesh] of this.meshes.entries()) {
+      const geo = mesh.geometry;
+      const bs = geo.boundingSphere;
+      if (bs) {
+        const bl = Math.hypot(bs.center.x, bs.center.y, bs.center.z) || 1;
+        const bDot = (bs.center.x * dirX + bs.center.y * dirY + bs.center.z * dirZ) / bl;
+        const bAng = Math.min(Math.PI, bs.radius / Math.max(1, this.radius));
+        if (bDot < Math.cos(Math.min(Math.PI, boreAngR * 1.3 + bAng + 0.04))) continue;
+      }
+
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color;
+      if (!posAttr || !colAttr) continue;
+      const pos = posAttr.array;
+      const col = colAttr.array;
+      let touched = false;
+
+      for (let i = 0; i < pos.length; i += 3) {
+        const px = pos[i], py = pos[i + 1], pz = pos[i + 2];
+        const rLen = Math.hypot(px, py, pz) || 1;
+        const vx = px / rLen, vy = py / rLen, vz = pz / rLen;
+        const dot = vx * dirX + vy * dirY + vz * dirZ;
+        if (dot < cosAffect) continue;
+
+        const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
+        if (ang > boreAngR * 1.15) continue;
+        const t = Math.min(1.0, ang / boreAngR);
+        const smooth = t < 0.72 ? 1.0 : (1.0 - (t - 0.72) / 0.43);
+        const goalR = rLen + (clampedFloorR - rLen) * Math.max(0, smooth);
+        if (goalR < rLen - 0.15) {
+          const sc = goalR / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+          // Excavated tunnel rock color
+          const k = Math.max(0, smooth) * 0.75;
+          col[i]     += (0.28 - col[i]) * k;
+          col[i + 1] += (0.22 - col[i + 1]) * k;
+          col[i + 2] += (0.17 - col[i + 2]) * k;
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        this.cache.delete(key);
+      }
+    }
+  }
+
   update(camLocalPos) {
     const desired = this._collectDesired(camLocalPos);
     this._desiredKeys = new Set(desired.keys());

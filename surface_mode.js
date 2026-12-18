@@ -835,14 +835,18 @@ export class SurfaceWorld {
       for (const [id, b] of Object.entries(wBtns)) {
         const on = this.destruction.activeWeapon === id;
         const rainActive = id === "meteor_rain" && this.destruction.meteorRain;
+        const boreActive = id === "bore" && this.destruction.boreActive;
         b.style.background = rainActive
           ? "rgba(235,44,18,0.95)"
-          : on
-            ? (id === "nuke" ? "rgba(255,190,0,0.90)" : "rgba(255,92,24,0.90)")
-            : "rgba(32,24,26,0.9)";
-        b.style.borderColor = (on || rainActive) ? "#fff3a6" : "rgba(255,120,60,0.34)";
-        b.style.color = (on && id === "nuke" && !rainActive) ? "#1a1100" : "#fff2e8";
+          : boreActive
+            ? "rgba(0,180,220,0.92)"
+            : on
+              ? (id === "nuke" ? "rgba(255,190,0,0.90)" : id === "molten" ? "rgba(255,98,0,0.92)" : id === "quake" ? "rgba(155,92,46,0.92)" : id === "bore" ? "rgba(0,145,190,0.90)" : "rgba(255,92,24,0.90)")
+              : "rgba(32,24,26,0.9)";
+        b.style.borderColor = (on || rainActive || boreActive) ? "#fff3a6" : "rgba(255,120,60,0.34)";
+        b.style.color = (on && id === "nuke" && !rainActive && !boreActive) ? "#1a1100" : "#fff2e8";
         if (id === "meteor_rain") b.textContent = rainActive ? "RAIN: ON" : "METEOR RAIN";
+        if (id === "bore") b.textContent = boreActive ? "BORE: ON" : "TUNNEL BORE";
       }
     };
     this._updateWeaponUI = updateActive;
@@ -969,18 +973,28 @@ export class SurfaceWorld {
     }
     this._jumpQueued = false;
 
-    this.velRad -= this.gravity * dt;
-    this.alt += this.velRad * dt;
-
-    const gAlt = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius;
-    const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
-    const floorAlt = (inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
-    if (this.alt <= floorAlt) {
-      this.alt = floorAlt;
+    const boring = Boolean(this.destruction && this.destruction.boreActive);
+    if (boring) {
+      // Smooth free-direction tunnel boring with bedrock safety floor (never falls forever!)
+      const vDir = (heldKeys[" "] || tm.lift > 0.5 ? 1 : 0) - (heldKeys["shift"] || heldKeys["c"] || tm.lift < -0.5 ? 1 : 0);
+      const boreSpeed = Math.max(12, this.walkSpeed * (heldKeys["control"] ? 2.5 : 1.0));
+      this.alt = Math.max(-180 + this.eyeHeight, this.alt + vDir * boreSpeed * dt);
       this.velRad = 0.0;
       this.grounded = true;
     } else {
-      this.grounded = false;
+      this.velRad -= this.gravity * dt;
+      this.alt += this.velRad * dt;
+
+      const gAlt = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius;
+      const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
+      const floorAlt = Math.max(-180, inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
+      if (this.alt <= floorAlt) {
+        this.alt = floorAlt;
+        this.velRad = 0.0;
+        this.grounded = true;
+      } else {
+        this.grounded = false;
+      }
     }
 
     if (this._gasCloudTex) {

@@ -21,14 +21,14 @@ import * as THREE from "three";
 const TAU = Math.PI * 2.0;
 
 export const WEAPON_DEFS = {
-  meteor_rain: { id: "meteor_rain", label: "METEOR RAIN",  craterR: 0.014, depth: 0.011, rimH: 0.0035, scale: 9,  shake: 0.28, fuse: 0.0,  isNuke: false, isRain: true },
-  tnt1:        { id: "tnt1",        label: "TNT 1x",       craterR: 0.032, depth: 0.028, rimH: 0.009,  scale: 18, shake: 0.85, fuse: 0.55, isNuke: false },
-  tnt10:       { id: "tnt10",       label: "TNT 10x",      craterR: 0.062, depth: 0.054, rimH: 0.017,  scale: 36, shake: 2.10, fuse: 0.72, isNuke: false },
-  tnt100:      { id: "tnt100",      label: "TNT 100x",     craterR: 0.105, depth: 0.092, rimH: 0.028,  scale: 62, shake: 3.40, fuse: 0.90, isNuke: false },
-  nuke:        { id: "nuke",        label: "NUKE",         craterR: 0.175, depth: 0.145, rimH: 0.042,  scale: 112, shake: 5.80, fuse: 1.25, isNuke: true },
+  meteor_rain: { id: "meteor_rain", label: "METEOR RAIN", craterR: 0.022, depth: 0.018, rimH: 0.005, scale: 13,  shake: 0.42, fuse: 0.0,  isNuke: false, isRain: true },
+  nuke:        { id: "nuke",        label: "NUKE",        craterR: 0.175, depth: 0.145, rimH: 0.042, scale: 112, shake: 5.80, fuse: 1.25, isNuke: true },
+  molten:      { id: "molten",      label: "MOLTEN ZONE", craterR: 0.220, depth: 0.020, rimH: 0.004, scale: 68,  shake: 2.60, fuse: 0.0,  isNuke: false },
+  quake:       { id: "quake",       label: "EARTHQUAKE",  craterR: 0.340, depth: 0.110, rimH: 0.014, scale: 52,  shake: 6.40, fuse: 0.0,  isNuke: false },
+  bore:        { id: "bore",        label: "TUNNEL BORE", craterR: 0.048, depth: 0.030, rimH: 0.0,   scale: 14,  shake: 0.35, fuse: 0.0,  isNuke: false },
 };
 
-export const WEAPON_ORDER = ["meteor_rain", "tnt1", "tnt10", "tnt100", "nuke"];
+export const WEAPON_ORDER = ["meteor_rain", "nuke", "molten", "quake", "bore"];
 
 function makeStarburstTexture() {
   const s = 256;
@@ -142,6 +142,8 @@ export class DestructionSystem {
     this.activeWeapon = "meteor_rain";
     this.meteorRain = false;
     this._rainTimer = 0;
+    this.boreActive = false;
+    this._boreTimer = 0;
 
     this.meteors = [];
     this.charges = [];
@@ -180,12 +182,79 @@ export class DestructionSystem {
     return this.meteorRain;
   }
 
+  toggleBore() {
+    this.boreActive = !this.boreActive;
+    this._boreTimer = 0;
+    return this.boreActive;
+  }
+
   useCurrentWeapon() {
     if (this.activeWeapon === "meteor_rain") {
       return { rainToggled: true, rainOn: this.toggleMeteorRain() };
     }
+    if (this.activeWeapon === "bore") {
+      return { boreToggled: true, boreOn: this.toggleBore() };
+    }
     this.fireCurrent();
-    return { rainToggled: false, rainOn: this.meteorRain };
+    return { rainToggled: false, rainOn: this.meteorRain, boreOn: this.boreActive };
+  }
+
+  triggerMoltenZone(targetDir) {
+    const up = targetDir.clone().normalize();
+    const def = WEAPON_DEFS.molten;
+    if (this.world.destroyPropsInRadius) {
+      this.world.destroyPropsInRadius(up, def.craterR * 1.15);
+    }
+    if (this.world.lod.deformMolten) {
+      this.world.lod.deformMolten(up.x, up.y, up.z, def.craterR);
+    }
+    this._spawnComicExplosion(up, def, 0.85);
+    this.shakeAmp = Math.max(this.shakeAmp, def.shake);
+  }
+
+  triggerEarthquake(targetDir) {
+    const up = targetDir.clone().normalize();
+    const { right, fwd } = buildBasis(up);
+    const def = WEAPON_DEFS.quake;
+    const segments = [];
+    const branchCount = 6;
+    for (let b = 0; b < branchCount; b++) {
+      let a = (b / branchCount) * TAU + (Math.random() - 0.5) * 0.45;
+      let cur = up.clone();
+      const steps = 6;
+      const stepLen = def.craterR / steps;
+      for (let s = 0; s < steps; s++) {
+        a += (Math.random() - 0.5) * 0.65;
+        const dir2 = right.clone().multiplyScalar(Math.cos(a)).addScaledVector(fwd, Math.sin(a));
+        const nxt = cur.clone().addScaledVector(dir2, stepLen).normalize();
+        const w = 0.022 * (1.0 - s / (steps * 1.35));
+        segments.push({ ax: cur.x, ay: cur.y, az: cur.z, bx: nxt.x, by: nxt.y, bz: nxt.z, w });
+        // Occasional side branch
+        if (s === 2 || s === 4) {
+          const ba = a + (Math.random() > 0.5 ? 0.75 : -0.75);
+          const bDir = right.clone().multiplyScalar(Math.cos(ba)).addScaledVector(fwd, Math.sin(ba));
+          const bEnd = nxt.clone().addScaledVector(bDir, stepLen * 1.4).normalize();
+          segments.push({ ax: nxt.x, ay: nxt.y, az: nxt.z, bx: bEnd.x, by: bEnd.y, bz: bEnd.z, w: w * 0.65 });
+        }
+        cur = nxt;
+      }
+    }
+    if (this.world.lod.deformQuake) {
+      this.world.lod.deformQuake(up.x, up.y, up.z, def.craterR, segments);
+    }
+    if (this.world.destroyPropsInRadius) {
+      this.world.destroyPropsInRadius(up, def.craterR * 0.65);
+    }
+    // Dust bursts along epicenter & cardinal branches
+    this._spawnComicExplosion(up, { ...def, scale: 36, isNuke: false }, 0.85);
+    for (let i = 0; i < 4; i++) {
+      const s = segments[Math.min(segments.length - 1, i * 8 + 2)];
+      if (s) {
+        const p = new THREE.Vector3(s.bx, s.by, s.bz).normalize();
+        this._spawnComicExplosion(p, { ...def, scale: 22, isNuke: false }, 0.75);
+      }
+    }
+    this.shakeAmp = Math.max(this.shakeAmp, def.shake);
   }
 
   clearCraters() {
@@ -221,9 +290,15 @@ export class DestructionSystem {
 
   fireCurrent() {
     const targetDir = this._aimDirOnSphere();
-    if (this.activeWeapon === "meteor" || this.activeWeapon === "meteor_rain") {
+    if (this.activeWeapon === "meteor_rain") {
       this.spawnMeteor(targetDir, 1.0);
-    } else {
+    } else if (this.activeWeapon === "molten") {
+      this.triggerMoltenZone(targetDir);
+    } else if (this.activeWeapon === "quake") {
+      this.triggerEarthquake(targetDir);
+    } else if (this.activeWeapon === "bore") {
+      this.toggleBore();
+    } else if (WEAPON_DEFS[this.activeWeapon]) {
       this.spawnCharge(targetDir, WEAPON_DEFS[this.activeWeapon]);
     }
   }
@@ -528,17 +603,37 @@ export class DestructionSystem {
   }
 
   update(dt) {
-    // Continuous meteor rain mode
+    // Continuous high-intensity meteor shower across a wide sky!
     if (this.meteorRain) {
       this._rainTimer -= dt;
       if (this._rainTimer <= 0) {
-        this._rainTimer = 0.28 + Math.random() * 0.36;
+        this._rainTimer = 0.08 + Math.random() * 0.09;
         const { right, fwd } = buildBasis(this.world.up);
-        const dir = this.world.up.clone()
-          .addScaledVector(fwd, (Math.random() - 0.15) * 0.26)
-          .addScaledVector(right, (Math.random() - 0.5) * 0.26)
-          .normalize();
-        this.spawnMeteor(dir, 0.75 + Math.random() * 0.75);
+        const count = Math.random() < 0.45 ? 2 : 1;
+        for (let k = 0; k < count; k++) {
+          const dir = this.world.up.clone()
+            .addScaledVector(fwd, (Math.random() - 0.20) * 0.62)
+            .addScaledVector(right, (Math.random() - 0.50) * 0.62)
+            .normalize();
+          this.spawnMeteor(dir, 0.85 + Math.random() * 0.85);
+        }
+      }
+    }
+
+    // Continuous Tunnel Bore excavation around the player in ANY direction!
+    if (this.boreActive && !this.world.terrainCfg.isGas) {
+      this._boreTimer -= dt;
+      if (this._boreTimer <= 0) {
+        this._boreTimer = 0.04;
+        const boreDir = this.world.up.clone().addScaledVector(this.world.forward, 0.025).normalize();
+        const targetFloorR = Math.max(this.world.radius - 180, this.world.radius + this.world.alt - this.world.eyeHeight - 0.6);
+        if (this.world.lod.deformBore) {
+          this.world.lod.deformBore(boreDir.x, boreDir.y, boreDir.z, 0.044, targetFloorR);
+        }
+        if (this.world.destroyPropsInRadius) {
+          this.world.destroyPropsInRadius(boreDir, 0.052);
+        }
+        this.shakeAmp = Math.max(this.shakeAmp, 0.22);
       }
     }
 
