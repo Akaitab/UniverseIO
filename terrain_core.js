@@ -214,7 +214,7 @@ export function createTerrainConfig(profile) {
   if (!isGas) {
     if (isMoon) craterDensity = 1.0;
     else if (isMercury) craterDensity = 0.94;
-    else if (isEarth) craterDensity = 0.05;
+    else if (isEarth) craterDensity = 0.0;
     else if (archetype === "cratered_plains") craterDensity = 0.85 + rng() * 0.15;
     else if (archetype === "flat_plains") craterDensity = 0.25 + rng() * 0.45;
     else if (archetype === "glacial_ridges") craterDensity = 0.18 + rng() * 0.30;
@@ -261,22 +261,22 @@ export function createTerrainConfig(profile) {
     mountainSlopeFactor,
 
     // PART A.2: Smooth-abs rounded ridged parameters
-    ridgeSmoothEps: 0.004, // crisp pointy alpine crests
-    ridgePower: 1.75,
+    ridgeSmoothEps: 0.0008, // sharp pointy alpine peaks
+    ridgePower: 2.35,
     ridgeWeightCap: 0.8,
 
     // PART A.3: Analytic derivative fake erosion
     erosionK: 0.90 + rng() * 0.50,
 
     // PART A.4: Smooth slope limiter (default ~35°, local patches up to 55°)
-    maxSlopeDeg: 44.0,
-    localCliffDeg: 62.0,
+    maxSlopeDeg: 30.0,
+    localCliffDeg: 36.0,
     slopeLimitSoftness: 0.45,
 
     // PART A.5: Range frequencies & large isotropic domain warp (~0.5 of mountain wavelength)
     plainsFreq: 4.5 + rng() * 1.2,
     hillFreq: 3.8 + rng() * 1.0,
-    mountainFreq: 3.2 + rng() * 0.8,
+    mountainFreq: 4.2 + rng() * 0.9,
     detailFreq: 20.0,
     maskFreq: 2.0 + rng() * 0.5,
     warpAmp: isGas ? 0.40 : (0.50 / (3.2 + 0.4)), // ~0.5 of mountain wavelength!
@@ -288,7 +288,7 @@ export function createTerrainConfig(profile) {
     mountainEdge1: archetype === "oceanic_mixed" ? 0.30 : 0.28,
 
     // PART A.6: Talus skirt apron blend width (in radians)
-    talusBlend: 0.065,
+    talusBlend: 0.018,
 
     plainsOctaves: 3,
     hillOctaves: 4,
@@ -688,7 +688,7 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
   }
 
-  const t = clamp01((h + 0.04) / 0.22);
+  const t = clamp01((h + 0.04) / 0.30);
   let rgb;
 
   if (cfg.kind === "oceanic") {
@@ -742,8 +742,8 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
   // White alpine / frost-capped mountain peaks (organic noisy snowline!)
   if (cfg.kind !== "volcanic" && !cfg.isGas) {
     const snowNoise = fbm3DSigned(nx * 14.0, ny * 14.0, nz * 14.0, cfg.seed + 1999, 2) * 0.14;
-    const elevSnow = smoothstep(0.54, 0.80, t + snowNoise);
-    const peakSnow = smoothstep(0.18, 0.58, info.ridgeMask + snowNoise * 0.8);
+    const elevSnow = smoothstep(0.84, 0.98, t + snowNoise * 0.55);
+    const peakSnow = smoothstep(0.58, 0.82, info.ridgeMask + snowNoise * 0.45);
     const snowAmt = Math.max(elevSnow, peakSnow) * (slope < 0.42 ? 1.0 : 0.45);
     if (snowAmt > 0.01) {
       rgb = lerpRgb(rgb, [0.95, 0.96, 0.98], Math.min(0.95, snowAmt * 0.92));

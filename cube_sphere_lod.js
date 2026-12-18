@@ -352,7 +352,7 @@ function createChunkWorker() {
           const sw=fbm3DSigned(nx*5,ny*5,nz*5,cfg.seed+619,2), tn=lerpRgb(b,sw>0?pal[3]:pal[0],Math.abs(sw)*0.24), ao=1-info.valleyAO*0.36;
           return [tn[0]*ao,tn[1]*ao,tn[2]*ao];
         }
-        const t=clamp01((h+0.04)/0.22);
+        const t=clamp01((h+0.04)/0.30);
         let rgb;
         if(cfg.kind==='oceanic') rgb=h<0?pal[0]:(slope>0.22?lerpRgb([0.34,0.31,0.27],pal[2],0.28):(t<0.62?lerpRgb(pal[1],pal[2],t/0.62):lerpRgb(pal[2],pal[3],(t-0.62)/0.38)));
         else if(cfg.kind==='ice'){ rgb=t<0.35?lerpRgb(pal[0],pal[1],t/0.35):(t<0.72?lerpRgb(pal[1],pal[2],(t-0.35)/0.37):lerpRgb(pal[2],pal[3],(t-0.72)/0.28)); if(slope>0.14)rgb=lerpRgb(rgb,pal[0],clamp01((slope-0.14)*2.5)*0.76); if(info.ridgeMask>0.02)rgb=lerpRgb(rgb,[0.95,0.98,1],info.ridgeMask*0.55); }
@@ -363,7 +363,7 @@ function createChunkWorker() {
         const wl=[Math.min(1,pal[3][0]*1.10),Math.min(1,pal[3][1]*1.06),pal[3][2]*0.98];
         if(info.craterRim>0.02) rgb=lerpRgb(rgb,wl,info.craterRim*0.68);
         if(info.ejectaRay>0.02) rgb=lerpRgb(rgb,wl,info.ejectaRay*0.30);
-        if(cfg.kind!=='volcanic'&&!cfg.isGas){ const sn=fbm3DSigned(nx*14,ny*14,nz*14,cfg.seed+1999,2)*0.14; const sa=Math.max(smoothstep(0.54,0.80,t+sn),smoothstep(0.18,0.58,info.ridgeMask+sn*0.8))*(slope<0.42?1:0.45); if(sa>0.01)rgb=lerpRgb(rgb,[0.95,0.96,0.98],Math.min(0.95,sa*0.92)); }
+        if(cfg.kind!=='volcanic'&&!cfg.isGas){ const sn=fbm3DSigned(nx*14,ny*14,nz*14,cfg.seed+1999,2)*0.14; const sa=Math.max(smoothstep(0.84,0.98,t+sn*0.55),smoothstep(0.58,0.82,info.ridgeMask+sn*0.45))*(slope<0.42?1:0.45); if(sa>0.01)rgb=lerpRgb(rgb,[0.95,0.96,0.98],Math.min(0.95,sa*0.92)); }
         const ao=1-info.valleyAO*cfg.aoStrength;
         return [rgb[0]*ao,rgb[1]*ao,rgb[2]*ao];
       }

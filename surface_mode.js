@@ -163,7 +163,7 @@ export const SOL_SURFACE_PROFILES = {
   },
   earth: {
     name: "Earth", seedInt: 3033, isEarth: true, classification: "oceanic", radiusKm: 6371.0,
-    craterDensity: 0.05, ridgeFactor: 0.70, lavaFactor: 0.0, oceanLevel: 0.30,
+    craterDensity: 0.0, ridgeFactor: 0.70, lavaFactor: 0.0, oceanLevel: 0.30,
     palette: [[0.06, 0.22, 0.50], [0.16, 0.46, 0.22], [0.42, 0.48, 0.32], [0.92, 0.94, 0.97]],
     atmosphere: { color: [0.38, 0.68, 1.00], intensity: 0.85 }, rings: null,
   },
