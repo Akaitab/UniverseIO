@@ -355,10 +355,16 @@ export class StellarAudio {
     this._interiorGain = intr.gain;
 
     const brGain = ctx.createGain(); brGain.gain.value = 0.0;
-    const brOsc = ctx.createOscillator(); brOsc.type = "sawtooth"; brOsc.frequency.value = 84;
-    const brLp = ctx.createBiquadFilter(); brLp.type = "lowpass"; brLp.frequency.value = 340;
-    brOsc.connect(brLp); brLp.connect(brGain); brGain.connect(this.engBus);
-    brOsc.start();
+    const brOsc = ctx.createOscillator(); brOsc.type = "sawtooth"; brOsc.frequency.value = 68;
+    const brLp = ctx.createBiquadFilter(); brLp.type = "lowpass"; brLp.frequency.value = 260;
+    brOsc.connect(brLp); brLp.connect(brGain);
+    // Gritty rock-excavation crumbling noise bed!
+    const brNoise = ctx.createBufferSource(); brNoise.buffer = brown; brNoise.loop = true;
+    const brBp = ctx.createBiquadFilter(); brBp.type = "bandpass"; brBp.frequency.value = 420; brBp.Q.value = 0.9;
+    const brNG = ctx.createGain(); brNG.gain.value = 1.65;
+    brNoise.connect(brBp); brBp.connect(brNG); brNG.connect(brGain);
+    brGain.connect(this.engBus);
+    brOsc.start(); brNoise.start();
     this._boreGain = brGain;
   }
 
@@ -415,7 +421,7 @@ export class StellarAudio {
       }
 
       const boring = s.destruction && s.destruction.boreActive;
-      this._boreGain.gain.setTargetAtTime(boring ? 0.24 : 0.0, now, 0.08);
+      this._boreGain.gain.setTargetAtTime(boring ? 0.52 : 0.0, now, 0.06);
 
       const vel = s.velocity || s.vel;
       const hSpeed = vel ? Math.hypot(vel.x || 0, vel.z || 0) : 0;
@@ -636,19 +642,29 @@ export class StellarAudio {
 
   playNukeBlast() {
     const ctx = this.ensure(); if (!ctx || this.muted) return;
-    this.duck(2.8);
+    this.duck(3.4);
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator(); const g = ctx.createGain();
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(92, now);
-    osc.frequency.exponentialRampToValueAtTime(18, now + 2.4);
+    // Deep sub-bass atomic drop
+    const sub = ctx.createOscillator(); const sg = ctx.createGain();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(86, now);
+    sub.frequency.exponentialRampToValueAtTime(16, now + 3.0);
+    sg.gain.setValueAtTime(0.98, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 3.4);
+    sub.connect(sg); sg.connect(this.sfxBus);
+    sub.start(now); sub.stop(now + 3.5);
+
+    // Massive low-passed shockwave boom
+    const buf = this._makeNoiseBuffer(3.8, true);
+    const src = ctx.createBufferSource(); src.buffer = buf;
     const lp = ctx.createBiquadFilter(); lp.type = "lowpass";
-    lp.frequency.setValueAtTime(640, now);
-    lp.frequency.exponentialRampToValueAtTime(75, now + 2.4);
-    g.gain.setValueAtTime(0.75, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
-    osc.connect(lp); lp.connect(g); g.connect(this.sfxBus);
-    osc.start(now); osc.stop(now + 2.7);
+    lp.frequency.setValueAtTime(1400, now);
+    lp.frequency.exponentialRampToValueAtTime(65, now + 3.4);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.95, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 3.7);
+    src.connect(lp); lp.connect(ng); ng.connect(this.sfxBus);
+    src.start(now); src.stop(now + 3.8);
   }
 
   playMolten() {
@@ -802,15 +818,17 @@ export class StellarAudio {
     const now = ctx.currentTime;
     this.duck(4.5 * Math.min(1.6, sizeMul));
 
-    // Massive sub-bass sine drop (75 -> 20 Hz)
-    const sub = ctx.createOscillator(); const sg = ctx.createGain();
-    sub.type = "sine";
-    sub.frequency.setValueAtTime(75, now);
-    sub.frequency.exponentialRampToValueAtTime(20, now + 3.0);
-    sg.gain.setValueAtTime(0.95, now);
-    sg.gain.exponentialRampToValueAtTime(0.001, now + 3.6);
-    sub.connect(sg); sg.connect(this.sfxBus);
-    sub.start(now); sub.stop(now + 3.7);
+    // Dual-layered MASSIVE deep sub-bass boom (68 -> 16 Hz!)
+    for (const [f0, f1, amp] of [[68, 16, 1.0], [105, 24, 0.72]]) {
+      const sub = ctx.createOscillator(); const sg = ctx.createGain();
+      sub.type = "sine";
+      sub.frequency.setValueAtTime(f0, now);
+      sub.frequency.exponentialRampToValueAtTime(f1, now + 3.4);
+      sg.gain.setValueAtTime(amp, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 4.0);
+      sub.connect(sg); sg.connect(this.sfxBus);
+      sub.start(now); sub.stop(now + 4.1);
+    }
 
     // Huge sweeping low-pass boom noise burst
     const nBuf = this._makeNoiseBuffer(4.8, false);
@@ -942,16 +960,29 @@ export class StellarAudio {
     chomp.connect(cg); cg.connect(this.sfxBus);
     chomp.start(now + 2.30); chomp.stop(now + 2.85);
 
-    for (const [offset, fStart, fEnd] of [[2.58, 220, 75], [2.88, 175, 58], [3.18, 130, 42]]) {
+    // Loud deep resonant GOBBLE / GULP noise + throat drops!
+    for (const [offset, fStart, fEnd] of [[2.35, 320, 72], [2.72, 260, 56], [3.10, 200, 44]]) {
       const gl = ctx.createOscillator(); const gg = ctx.createGain();
-      gl.type = "triangle";
+      gl.type = "sawtooth";
       gl.frequency.setValueAtTime(fStart, now + offset);
-      gl.frequency.exponentialRampToValueAtTime(fEnd, now + offset + 0.22);
+      gl.frequency.exponentialRampToValueAtTime(fEnd, now + offset + 0.28);
+      const glp = ctx.createBiquadFilter(); glp.type = "lowpass"; glp.frequency.value = 520;
       gg.gain.setValueAtTime(0.001, now);
-      gg.gain.linearRampToValueAtTime(0.75, now + offset + 0.04);
-      gg.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.26);
-      gl.connect(gg); gg.connect(this.sfxBus);
-      gl.start(now + offset); gl.stop(now + offset + 0.28);
+      gg.gain.linearRampToValueAtTime(0.95, now + offset + 0.04);
+      gg.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.34);
+      gl.connect(glp); glp.connect(gg); gg.connect(this.sfxBus);
+      gl.start(now + offset); gl.stop(now + offset + 0.36);
+
+      const nB = this._makeNoiseBuffer(0.28, true);
+      const nS = ctx.createBufferSource(); nS.buffer = nB;
+      const nBp = ctx.createBiquadFilter(); nBp.type = "bandpass";
+      nBp.frequency.setValueAtTime(620, now + offset);
+      nBp.frequency.exponentialRampToValueAtTime(160, now + offset + 0.26);
+      const nG = ctx.createGain();
+      nG.gain.setValueAtTime(0.85, now + offset);
+      nG.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.28);
+      nS.connect(nBp); nBp.connect(nG); nG.connect(this.sfxBus);
+      nS.start(now + offset); nS.stop(now + offset + 0.30);
     }
   }
 }

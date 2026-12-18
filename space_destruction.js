@@ -1961,7 +1961,7 @@ export class SpaceDestruction {
 
     if (!this.scrubbing) {
       // Brief cinematic slow-motion right at detonation!
-      const inSlowMo = ev.t >= tMelt && ev.t < tMelt + 1.2;
+      const inSlowMo = ev.t >= tMelt + 3.0 && ev.t < tMelt + 4.2;
       ev.t = Math.min(tTotal, ev.t + dt * (inSlowMo ? cfg.slowMo : 1.0));
       if (this._tlSlider) {
         this._tlSlider.max = tTotal.toFixed(1);
