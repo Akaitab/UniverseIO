@@ -68,6 +68,8 @@ export class StellarAudio {
     this._lastChirpT = 0;
     this._lastInteriorCreak = 0;
     this._lastPulsarPhase = 0;
+    this._lastPulsarMs = 0;
+    this._lastFlareT = 0;
     this._boostAmount = 0;
     this._ctrlHeld = false;
     this._meteorVoiceTimestamps = [];
@@ -415,13 +417,15 @@ export class StellarAudio {
       const boring = s.destruction && s.destruction.boreActive;
       this._boreGain.gain.setTargetAtTime(boring ? 0.24 : 0.0, now, 0.08);
 
-      const vel = s.velocity;
-      const moving = vel && s.grounded && Math.hypot(vel.x || 0, vel.z || 0) > 1.0;
+      const vel = s.velocity || s.vel;
+      const hSpeed = vel ? Math.hypot(vel.x || 0, vel.z || 0) : 0;
+      const moving = hSpeed > 0.8 || (isUnderground && s.pos && s._prevAudioPos && s.pos.distanceTo(s._prevAudioPos) > 0.08);
+      if (s.pos) s._prevAudioPos = s.pos.clone();
       const speed = Math.max(1, s.walkSpeed || 14);
-      const stepInterval = Math.max(0.18, Math.min(0.52, 0.46 - (speed / 100) * 0.26));
+      const stepInterval = Math.max(0.16, Math.min(0.46, 0.42 - (speed / 100) * 0.24));
       if (moving && now - this._lastStep >= stepInterval) {
         this._lastStep = now;
-        this._playFootstep(0.18);
+        this._playFootstep(isUnderground ? 0.30 : 0.22);
       }
       this._lastCamAbs = null;
       return;
@@ -507,20 +511,43 @@ export class StellarAudio {
       pulsarProx = Math.max(pulsarProx, 0.95);
     }
 
-    this._starGain.gain.setTargetAtTime(starProx * 0.28, now, 0.2);
+    this._starGain.gain.setTargetAtTime(starProx * 0.44, now, 0.18);
     this._starFilter.frequency.setTargetAtTime(starFilterHz, now, 0.25);
-    this._planetGain.gain.setTargetAtTime(planetProx * (isGasGiant ? 0.18 : 0.09), now, 0.22);
+    if (starProx > 0.12 && now - this._lastFlareT > 1.8 + Math.random() * 1.8) {
+      this._lastFlareT = now;
+      this._playSolarFlare(starProx);
+    }
+    this._planetGain.gain.setTargetAtTime(planetProx * (isGasGiant ? 0.22 : 0.11), now, 0.22);
     this._planetFilter.frequency.setTargetAtTime(isGasGiant ? (200 + Math.sin(now * 1.1) * 75) : (460 + Math.sin(now * 0.6) * 85), now, 0.22);
 
-    // Synced double-beam Pulsar drumbeat!
+    // Rapid-fire millisecond Pulsar drumroll (~20-24 pulses/sec!) with stereo pan
     if (pulsarProx > 0.04) {
-      const phase = ((now * pulsarSpinRate) % (Math.PI * 2));
-      const prev = this._lastPulsarPhase;
-      this._lastPulsarPhase = phase;
-      const pan = Math.sin(phase) * 0.7;
-      if (phase < prev) this.playPulsarTick(pulsarProx, pan);
-      else if (prev < Math.PI && phase >= Math.PI) this.playPulsarTick(pulsarProx * 0.62, -pan);
+      const nowMs = performance.now();
+      const rateHz = Math.max(18, Math.min(26, pulsarSpinRate * 2.2));
+      const intervalMs = 1000 / rateHz;
+      if (nowMs - this._lastPulsarMs >= intervalMs) {
+        this._lastPulsarMs = nowMs;
+        const pan = Math.sin(now * 8.0) * 0.72;
+        this.playPulsarTick(pulsarProx, pan);
+      }
     }
+  }
+
+  _playSolarFlare(intensity = 0.8) {
+    const ctx = this.ctx; if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const buf = this._makeNoiseBuffer(1.9, true);
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.9;
+    bp.frequency.setValueAtTime(140, now);
+    bp.frequency.exponentialRampToValueAtTime(680, now + 0.55);
+    bp.frequency.exponentialRampToValueAtTime(160, now + 1.85);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.42 * intensity, now + 0.42);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+    src.connect(bp); bp.connect(g); g.connect(this.ambBus);
+    src.start(now); src.stop(now + 1.95);
   }
 
   _playRockCreak(intensity = 0.6) {
@@ -584,14 +611,27 @@ export class StellarAudio {
     if (this._meteorVoiceTimestamps.length >= AUDIO_CONFIG.maxMeteorVoicesPerSec) return;
     this._meteorVoiceTimestamps.push(nowMs);
     const now = ctx.currentTime;
+    const v = Math.min(0.62, 0.42 * scale);
+
     const osc = ctx.createOscillator(); const g = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.36);
-    g.gain.setValueAtTime(Math.min(0.42, 0.26 * scale), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.40);
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 0.42);
+    g.gain.setValueAtTime(v, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
     osc.connect(g); g.connect(this.sfxBus);
-    osc.start(now); osc.stop(now + 0.42);
+    osc.start(now); osc.stop(now + 0.48);
+
+    const buf = this._makeNoiseBuffer(0.45, true);
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1100, now);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 0.42);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(v * 0.85, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    src.connect(lp); lp.connect(ng); ng.connect(this.sfxBus);
+    src.start(now); src.stop(now + 0.47);
   }
 
   playNukeBlast() {
@@ -627,31 +667,43 @@ export class StellarAudio {
   }
 
   // Ground-cracking earthquake: sharp tectonic snaps + heavy low shake rumble!
+  _playDeepCrunch(startTime, dur, peakGain = 0.72) {
+    const ctx = this.ctx; if (!ctx) return;
+    const nBuf = this._makeNoiseBuffer(dur, true);
+    const nSrc = ctx.createBufferSource(); nSrc.buffer = nBuf;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 320;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(peakGain, startTime);
+    ng.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    nSrc.connect(lp); lp.connect(ng); ng.connect(this.sfxBus);
+    nSrc.start(startTime); nSrc.stop(startTime + dur + 0.02);
+
+    const o = ctx.createOscillator(); const og = ctx.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(92 + Math.random() * 26, startTime);
+    o.frequency.exponentialRampToValueAtTime(28, startTime + dur);
+    og.gain.setValueAtTime(peakGain * 0.8, startTime);
+    og.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+    o.connect(og); og.connect(this.sfxBus);
+    o.start(startTime); o.stop(startTime + dur + 0.02);
+  }
+
   playEarthquake() {
     const ctx = this.ensure(); if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    const buf = this._makeNoiseBuffer(3.0, true);
+    const buf = this._makeNoiseBuffer(3.2, true);
     const src = ctx.createBufferSource(); src.buffer = buf;
-    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 175;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 160;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.78, now + 0.18);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 3.0);
+    g.gain.linearRampToValueAtTime(0.82, now + 0.2);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
     src.connect(lp); lp.connect(g); g.connect(this.sfxBus);
-    src.start(now); src.stop(now + 3.05);
+    src.start(now); src.stop(now + 3.25);
 
-    // Rapid-fire sharp rock cracking snaps!
-    for (let i = 0; i < 8; i++) {
-      const t0 = now + i * 0.24 + Math.random() * 0.12;
-      const cBuf = this._makeNoiseBuffer(0.09, false);
-      const cSrc = ctx.createBufferSource(); cSrc.buffer = cBuf;
-      const hp = ctx.createBiquadFilter(); hp.type = "bandpass";
-      hp.frequency.value = 480 + Math.random() * 900; hp.Q.value = 2.0;
-      const cg = ctx.createGain();
-      cg.gain.setValueAtTime(0.55 - i * 0.04, t0);
-      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.085);
-      cSrc.connect(hp); hp.connect(cg); cg.connect(this.sfxBus);
-      cSrc.start(t0); cSrc.stop(t0 + 0.09);
+    // Same deep crunching cracks as Detonate build-up!
+    for (let i = 0; i < 7; i++) {
+      this._playDeepCrunch(now + i * 0.34 + Math.random() * 0.14, 0.22 + Math.random() * 0.10, 0.72);
     }
   }
 
@@ -710,49 +762,38 @@ export class StellarAudio {
   playCrackBuildUp(dur = 3.0) {
     const ctx = this.ensure(); if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    const tensionEnd = dur - 0.38; // last 0.38s = split-second near-silence vacuum suck!
+    const tensionEnd = Math.max(0.8, dur - 0.5); // EXACT 0.5s vacuum suck silence right before boom!
 
-    // Accelerating deep rumble rising into tension
     const buf = this._makeNoiseBuffer(tensionEnd, true);
     const src = ctx.createBufferSource(); src.buffer = buf;
     const lp = ctx.createBiquadFilter(); lp.type = "lowpass";
-    lp.frequency.setValueAtTime(90, now);
-    lp.frequency.exponentialRampToValueAtTime(360, now + tensionEnd);
+    lp.frequency.setValueAtTime(85, now);
+    lp.frequency.exponentialRampToValueAtTime(340, now + tensionEnd);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.02, now);
-    g.gain.exponentialRampToValueAtTime(0.75, now + tensionEnd - 0.04);
-    g.gain.linearRampToValueAtTime(0.001, now + tensionEnd); // sudden vacuum suck cutoff!
+    g.gain.setValueAtTime(0.04, now);
+    g.gain.exponentialRampToValueAtTime(0.82, now + tensionEnd - 0.04);
+    g.gain.linearRampToValueAtTime(0.001, now + tensionEnd); // crisp 0.5s silence cutoff!
     src.connect(lp); lp.connect(g); g.connect(this.sfxBus);
     src.start(now); src.stop(now + tensionEnd + 0.02);
 
-    // Rising groaning tension tone
     const groan = ctx.createOscillator(); const gg = ctx.createGain();
     groan.type = "sawtooth";
-    groan.frequency.setValueAtTime(42, now);
-    groan.frequency.exponentialRampToValueAtTime(165, now + tensionEnd);
-    const glp = ctx.createBiquadFilter(); glp.type = "lowpass"; glp.frequency.value = 320;
-    gg.gain.setValueAtTime(0.01, now);
-    gg.gain.exponentialRampToValueAtTime(0.42, now + tensionEnd - 0.03);
+    groan.frequency.setValueAtTime(38, now);
+    groan.frequency.exponentialRampToValueAtTime(145, now + tensionEnd);
+    const glp = ctx.createBiquadFilter(); glp.type = "lowpass"; glp.frequency.value = 280;
+    gg.gain.setValueAtTime(0.02, now);
+    gg.gain.exponentialRampToValueAtTime(0.46, now + tensionEnd - 0.03);
     gg.gain.linearRampToValueAtTime(0.001, now + tensionEnd);
     groan.connect(glp); glp.connect(gg); gg.connect(this.sfxBus);
     groan.start(now); groan.stop(now + tensionEnd + 0.02);
 
-    // Accelerating sharp crack pops
-    let t = 0.15;
-    let gap = 0.38;
-    while (t < tensionEnd - 0.1) {
-      const t0 = now + t;
-      const cBuf = this._makeNoiseBuffer(0.07, false);
-      const cSrc = ctx.createBufferSource(); cSrc.buffer = cBuf;
-      const hp = ctx.createBiquadFilter(); hp.type = "bandpass";
-      hp.frequency.value = 600 + Math.random() * 1200;
-      const cg = ctx.createGain();
-      cg.gain.setValueAtTime(0.48, t0);
-      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.065);
-      cSrc.connect(hp); hp.connect(cg); cg.connect(this.sfxBus);
-      cSrc.start(t0); cSrc.stop(t0 + 0.07);
+    // Accelerating DEEP rock crunching bursts!
+    let t = 0.05;
+    let gap = 0.44;
+    while (t < tensionEnd - 0.14) {
+      this._playDeepCrunch(now + t, 0.24, 0.78);
       t += gap;
-      gap = Math.max(0.09, gap * 0.80);
+      gap = Math.max(0.14, gap * 0.80);
     }
   }
 
@@ -890,15 +931,27 @@ export class StellarAudio {
     osc.connect(lp); lp.connect(g); g.connect(this.sfxBus);
     osc.start(now); osc.stop(now + 5.3);
 
-    // Massive jaw CHOMP / gulp impact at 2.35s!
+    // Massive jaw CHOMP + wet resonant GOBBLE / GULP swallow!
     const chomp = ctx.createOscillator(); const cg = ctx.createGain();
     chomp.type = "sine";
-    chomp.frequency.setValueAtTime(150, now + 2.35);
-    chomp.frequency.exponentialRampToValueAtTime(24, now + 3.05);
+    chomp.frequency.setValueAtTime(160, now + 2.30);
+    chomp.frequency.exponentialRampToValueAtTime(26, now + 2.75);
     cg.gain.setValueAtTime(0.001, now);
-    cg.gain.setValueAtTime(0.95, now + 2.35);
-    cg.gain.exponentialRampToValueAtTime(0.001, now + 3.15);
+    cg.gain.setValueAtTime(0.95, now + 2.30);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 2.82);
     chomp.connect(cg); cg.connect(this.sfxBus);
-    chomp.start(now + 2.35); chomp.stop(now + 3.2);
+    chomp.start(now + 2.30); chomp.stop(now + 2.85);
+
+    for (const [offset, fStart, fEnd] of [[2.58, 220, 75], [2.88, 175, 58], [3.18, 130, 42]]) {
+      const gl = ctx.createOscillator(); const gg = ctx.createGain();
+      gl.type = "triangle";
+      gl.frequency.setValueAtTime(fStart, now + offset);
+      gl.frequency.exponentialRampToValueAtTime(fEnd, now + offset + 0.22);
+      gg.gain.setValueAtTime(0.001, now);
+      gg.gain.linearRampToValueAtTime(0.75, now + offset + 0.04);
+      gg.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.26);
+      gl.connect(gg); gg.connect(this.sfxBus);
+      gl.start(now + offset); gl.stop(now + offset + 0.28);
+    }
   }
 }
