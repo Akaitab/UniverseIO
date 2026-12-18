@@ -153,6 +153,40 @@ function makeDetailedTerrainMaterial(isGas, kind) {
         );
     };
   }
+
+  // Cave entrance cutout uniforms (keeps entire mountain intact overhead while opening crisp cave mouths!)
+  const maxPortals = 16;
+  mat.userData.caveUniforms = {
+    uPortalCount: { value: 0 },
+    uPortalCenters: { value: Array.from({ length: maxPortals }, () => new THREE.Vector3(0, 1, 0)) },
+    uPortalRadii: { value: new Float32Array(maxPortals) },
+  };
+  if (!isGas) {
+    const prevCompile = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevCompile) prevCompile(shader, renderer);
+      shader.uniforms.uPortalCount = mat.userData.caveUniforms.uPortalCount;
+      shader.uniforms.uPortalCenters = mat.userData.caveUniforms.uPortalCenters;
+      shader.uniforms.uPortalRadii = mat.userData.caveUniforms.uPortalRadii;
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+           uniform int uPortalCount;
+           uniform vec3 uPortalCenters[${maxPortals}];
+           uniform float uPortalRadii[${maxPortals}];`
+        )
+        .replace(
+          "#include <clipping_planes_fragment>",
+          `#include <clipping_planes_fragment>
+           for (int i = 0; i < ${maxPortals}; i++) {
+             if (i >= uPortalCount) break;
+             vec3 pDir = normalize(vDetailWorldPos);
+             if (dot(pDir, uPortalCenters[i]) > cos(uPortalRadii[i])) discard;
+           }`
+        );
+    };
+  }
   return mat;
 }
 
@@ -283,6 +317,8 @@ export class SurfaceWorld {
     this._computeDebugMetrics();
     this._buildDebugPanel();
     this._buildDestructionPanel();
+    this._headlamp = new THREE.PointLight(0xffe9c2, 0.0, 58.0, 1.6);
+    this.scene.add(this._headlamp);
     this._syncCamera();
   }
 
@@ -374,25 +410,50 @@ export class SurfaceWorld {
     }
   }
 
-  _groundRadiusAtDir(dx, dy, dz) {
-    const h = sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0).height;
-    let r = this.radius + h * this.heightScale;
-    const carves = this.terrainCfg.boreCarves;
-    if (carves && carves.length > 0) {
-      for (let i = 0; i < carves.length; i++) {
-        const bc = carves[i];
-        const dot = dx * bc.dx + dy * bc.dy + dz * bc.dz;
-        if (dot < Math.cos(bc.r * 1.15)) continue;
-        const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
-        if (ang <= bc.r * 1.15) {
-          const t = Math.min(1.0, ang / bc.r);
-          const smooth = t < 0.72 ? 1.0 : Math.max(0, 1.0 - (t - 0.72) / 0.43);
-          const goalR = r + (bc.floorR - r) * smooth;
-          if (goalR < r) r = goalR;
-        }
+  syncCavePortals() {
+    const cu = this.terrainMat && this.terrainMat.userData && this.terrainMat.userData.caveUniforms;
+    if (!cu) return;
+    const list = this.terrainCfg.cavePortals || [];
+    const maxP = 16;
+    const start = Math.max(0, list.length - maxP);
+    const count = list.length - start;
+    cu.uPortalCount.value = count;
+    for (let i = 0; i < count; i++) {
+      const p = list[start + i];
+      cu.uPortalCenters.value[i].set(p.dx, p.dy, p.dz);
+      cu.uPortalRadii.value[i] = p.r;
+    }
+  }
+
+  _isInCavePortal(dx, dy, dz) {
+    const list = this.terrainCfg.cavePortals;
+    if (!list || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (dx * p.dx + dy * p.dy + dz * p.dz > Math.cos(p.r)) return true;
+    }
+    return false;
+  }
+
+  _findEnclosingCaveNode(posVec) {
+    const nodes = this.terrainCfg.boreNodes;
+    if (!nodes || !nodes.length) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const d = Math.hypot(posVec.x - n.x, posVec.y - n.y, posVec.z - n.z);
+      if (d < n.r * 1.15 && d < bestDist) {
+        bestDist = d;
+        best = n;
       }
     }
-    return r;
+    return best;
+  }
+
+  _groundRadiusAtDir(dx, dy, dz) {
+    const h = sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0).height;
+    return this.radius + h * this.heightScale;
   }
 
   _buildSkyAndLighting() {
@@ -1009,14 +1070,32 @@ export class SurfaceWorld {
       this.alt += this.velRad * dt;
 
       const gAlt = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius;
-      const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
-      const floorAlt = Math.max(-this.radius + 12.0, inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
-      if (this.alt <= floorAlt) {
-        this.alt = floorAlt;
-        this.velRad = 0.0;
-        this.grounded = true;
+      const curPos = this.up.clone().multiplyScalar(this.radius + this.alt);
+      const caveNode = this._findEnclosingCaveNode(curPos);
+      const inPortal = this._isInCavePortal(this.up.x, this.up.y, this.up.z);
+
+      if (caveNode || (inPortal && this.alt < gAlt + this.eyeHeight + 1.5)) {
+        // Walking inside a carved underground cave (normal mode!)
+        const caveFloorR = caveNode ? (Math.hypot(caveNode.x, caveNode.y, caveNode.z) - caveNode.r + 1.6) : (this.radius + gAlt - 4.5);
+        const floorAlt = Math.max(-this.radius + 12.0, caveFloorR - this.radius) + this.eyeHeight;
+        if (this.alt <= floorAlt) {
+          this.alt = floorAlt;
+          this.velRad = 0.0;
+          this.grounded = true;
+        } else {
+          this.grounded = false;
+        }
       } else {
-        this.grounded = false;
+        // Normal intact surface walking right OVER your tunnel!
+        const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
+        const floorAlt = Math.max(-this.radius + 12.0, inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
+        if (this.alt <= floorAlt) {
+          this.alt = floorAlt;
+          this.velRad = 0.0;
+          this.grounded = true;
+        } else {
+          this.grounded = false;
+        }
       }
     }
 
@@ -1027,6 +1106,12 @@ export class SurfaceWorld {
 
     if (this.destruction) this.destruction.update(dt);
     this._syncCamera();
+    if (this._headlamp) {
+      this._headlamp.position.copy(this.pos);
+      const gR = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z);
+      const underground = (this.radius + this.alt) < (gR - 1.5);
+      this._headlamp.intensity = underground ? 2.6 : 0.0;
+    }
     this.lod.update(this.pos);
   }
 

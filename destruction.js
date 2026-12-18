@@ -135,6 +135,30 @@ function makeSmokeTendrilGeo(seed, scale) {
   return new THREE.TubeGeometry(curve, 14, Math.max(0.18, scale * 0.032), 5, false);
 }
 
+function makeCaveRockTexture() {
+  const s = 256;
+  const c = document.createElement("canvas");
+  c.width = s; c.height = s;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#3a322c";
+  ctx.fillRect(0, 0, s, s);
+  for (let i = 0; i < 650; i++) {
+    const x = Math.random() * s, y = Math.random() * s;
+    const r = 4 + Math.random() * 18;
+    const v = 30 + Math.floor(Math.random() * 48);
+    ctx.fillStyle = `rgb(${v + 12},${v + 5},${v})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * (0.5 + Math.random() * 0.7), Math.random() * Math.PI, 0, TAU);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class DestructionSystem {
   constructor(world) {
     this.world = world;
@@ -150,6 +174,24 @@ export class DestructionSystem {
     this.explosions = [];
     this.activeQuakes = [];
     this._lastBorePos = null;
+    this._wasUnderground = false;
+    this.caveMeshes = [];
+    this._caveRockTex = makeCaveRockTexture();
+    const cGeo = new THREE.IcosahedronGeometry(7.8, 1);
+    const cPos = cGeo.attributes.position;
+    for (let i = 0; i < cPos.count; i++) {
+      const vx = cPos.getX(i), vy = cPos.getY(i), vz = cPos.getZ(i);
+      const jitter = 0.88 + 0.22 * Math.sin(vx * 0.7 + vy * 0.9) * Math.cos(vz * 0.8);
+      cPos.setXYZ(i, vx * jitter, vy * jitter, vz * jitter);
+    }
+    cGeo.computeVertexNormals();
+    this._caveChamberGeo = cGeo;
+    this._caveMat = new THREE.MeshStandardMaterial({
+      map: this._caveRockTex,
+      roughness: 0.97,
+      metalness: 0.04,
+      side: THREE.BackSide,
+    });
     this.shakeAmp = 0;
 
     this._starTex = makeStarburstTexture();
@@ -258,8 +300,13 @@ export class DestructionSystem {
   clearCraters() {
     this.world.terrainCfg.blastCraters = [];
     this.activeQuakes.length = 0;
-    this.world.terrainCfg.boreCarves = [];
+    this.world.terrainCfg.boreNodes = [];
+    this.world.terrainCfg.cavePortals = [];
+    if (this.world.syncCavePortals) this.world.syncCavePortals();
+    for (const cm of this.caveMeshes) this.scene.remove(cm);
+    this.caveMeshes.length = 0;
     this._lastBorePos = null;
+    this._wasUnderground = false;
     if (this.world.restoreAllProps) this.world.restoreAllProps();
     if (this.world.syncOceanBlasts) this.world.syncOceanBlasts();
     this.world.lod.rebuildAll(this.world.pos);
@@ -641,31 +688,52 @@ export class DestructionSystem {
       if (q.queue.length === 0) this.activeQuakes.splice(i, 1);
     }
 
-    // Real walkable TUNNEL BORE: carves the actual terrain mesh right around you
-    // and records it for collision so you can walk inside after turning Bore OFF!
+    // True enclosed TUNNEL BORE: keeps the entire mountain INTACT overhead!
+    // Cuts a clean cave mouth portal only where you cross the surface, and carves
+    // organic rock-textured cave chambers underneath that you can walk inside in normal mode.
     if (this.boreActive && !this.world.terrainCfg.isGas) {
       const curPos = this.world.pos.clone();
-      const boreAngR = 0.024;
-      if (!this._lastBorePos || curPos.distanceTo(this._lastBorePos) >= 6.0) {
-        const floorR = Math.max(12.0, curPos.length() - this.world.eyeHeight - 0.6);
-        const up = this.world.up;
-        if (!this.world.terrainCfg.boreCarves) this.world.terrainCfg.boreCarves = [];
-        this.world.terrainCfg.boreCarves.push({
+      const up = this.world.up;
+      const groundR = this.world._groundRadiusAtDir(up.x, up.y, up.z);
+      const isUnderground = curPos.length() < groundR - 1.2;
+
+      // Open a crisp dark cave entrance portal when crossing the surface boundary
+      if (isUnderground !== this._wasUnderground) {
+        if (!this.world.terrainCfg.cavePortals) this.world.terrainCfg.cavePortals = [];
+        this.world.terrainCfg.cavePortals.push({
           dx: up.x, dy: up.y, dz: up.z,
-          r: boreAngR,
-          floorR,
+          r: 0.0085,
         });
-        if (this.world.terrainCfg.boreCarves.length > 400) {
-          this.world.terrainCfg.boreCarves.shift();
+        if (this.world.terrainCfg.cavePortals.length > 16) {
+          this.world.terrainCfg.cavePortals.shift();
         }
-        if (this.world.lod.deformBore) {
-          this.world.lod.deformBore(up.x, up.y, up.z, boreAngR, floorR);
-        }
+        if (this.world.syncCavePortals) this.world.syncCavePortals();
         if (this.world.destroyPropsInRadius) {
-          this.world.destroyPropsInRadius(up, boreAngR * 1.25);
+          this.world.destroyPropsInRadius(up, 0.015);
+        }
+        this._wasUnderground = isUnderground;
+      }
+
+      if (isUnderground && (!this._lastBorePos || curPos.distanceTo(this._lastBorePos) >= 4.2)) {
+        if (!this.world.terrainCfg.boreNodes) this.world.terrainCfg.boreNodes = [];
+        this.world.terrainCfg.boreNodes.push({
+          x: curPos.x, y: curPos.y, z: curPos.z,
+          r: 7.4,
+        });
+        if (this.world.terrainCfg.boreNodes.length > 360) {
+          this.world.terrainCfg.boreNodes.shift();
+        }
+        const chamber = new THREE.Mesh(this._caveChamberGeo, this._caveMat);
+        chamber.position.copy(curPos);
+        chamber.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        this.scene.add(chamber);
+        this.caveMeshes.push(chamber);
+        if (this.caveMeshes.length > 360) {
+          const old = this.caveMeshes.shift();
+          this.scene.remove(old);
         }
         this._lastBorePos = curPos;
-        this.shakeAmp = Math.max(this.shakeAmp, 0.20);
+        this.shakeAmp = Math.max(this.shakeAmp, 0.16);
       }
     } else {
       this._lastBorePos = null;
@@ -825,6 +893,11 @@ export class DestructionSystem {
     this._sharedMeteorRock.dispose();
     this._sharedMeteorTail.dispose();
     this._sharedTendrils.forEach((g) => g.dispose());
+    this._caveChamberGeo.dispose();
+    this._caveMat.dispose();
+    this._caveRockTex.dispose();
+    for (const cm of this.caveMeshes) this.scene.remove(cm);
+    this.caveMeshes.length = 0;
 
   }
 }
