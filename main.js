@@ -8,6 +8,7 @@ import * as THREE from "three";
 import * as gen from "./generator.js";
 import * as solar from "./solar_system.js";
 import * as exotics from "./exotics.js";
+import { SurfaceWorld, SOL_SURFACE_PROFILES, canLandOnTarget } from "./surface_mode.js";
 import { CameraRig, LOG_SPEED_MAX, formatDistance, formatSpeed } from "./camera_rig.js";
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1042,7 @@ export class UniverseSandbox {
     this._labelPool = [];
     this._overUiEl = false;
     this._pinnedSys = null;
+    this.surface = null;
     if (this.hudEls.speedMaxLabel) {
       this.hudEls.speedMaxLabel.textContent = formatSpeed(10.0 ** LOG_SPEED_MAX);
     }
@@ -1098,6 +1100,7 @@ export class UniverseSandbox {
   loadUniverse(label, resetView = false) {
     this._initializing = true;
     this.seedLabel = gen.normalizeSeedLabel(label);
+    this.launchToOrbit();
     this._destroyViews();
 
     const seedInt = gen.seedToInt(this.seedLabel);
@@ -2016,6 +2019,94 @@ export class UniverseSandbox {
     }
   }
 
+  _getLandableTarget() {
+    if (this.surface) return null;
+    if (this.trackedTarget && canLandOnTarget(this.trackedTarget)) {
+      const pos = this._targetAbs(this.trackedTarget);
+      if (pos) {
+        const d = vDist(pos, this.rig.positionAbs);
+        const rad = this.trackedTarget.radiusKm || 6371 * gen.DISPLAY_RADIUS_SCALE;
+        if (d < Math.max(rad * 18.0, 2.5e6)) return this.trackedTarget;
+      }
+    }
+    if (this.scaleMode === 1 || this.scaleMode === 2) {
+      const camAbs = this.rig.positionAbs;
+      let best = null, bestD = Infinity;
+      if (this.solar.visible) {
+        for (const k of [...this.solar.bodyKeys, "moon"]) {
+          if (!SOL_SURFACE_PROFILES[k]) continue;
+          const [p, r] = this._solarBodyAbsRadius(k);
+          const d = vDist(p, camAbs);
+          if (d < Math.max(r * 14.0, 1.8e6) && d < bestD) {
+            bestD = d;
+            best = {
+              kind: "body",
+              key: `body:${k}`,
+              name: SOL_SURFACE_PROFILES[k].name,
+              ref: k,
+              radiusKm: r,
+              absPos: [...p],
+            };
+          }
+        }
+      }
+      for (const v of this.systemViews.values()) {
+        if (!v.local || v.system.isSol) continue;
+        for (const [idx, rec, bAbs, r] of v.local.pickables()) {
+          if (rec.kind === "gas") continue;
+          const d = vDist(bAbs, camAbs);
+          if (d < Math.max(r * 14.0, 1.8e6) && d < bestD) {
+            bestD = d;
+            best = {
+              kind: "proc_planet",
+              key: `proc:${v.system.key}:${idx}`,
+              sysKey: v.system.key,
+              index: idx,
+              name: rec.name,
+              ref: rec,
+              radiusKm: r,
+              absPos: [...bAbs],
+            };
+          }
+        }
+      }
+      return best;
+    }
+    return null;
+  }
+
+  landOnPlanet() {
+    if (this.surface) {
+      this.launchToOrbit();
+      return;
+    }
+    const t = this._getLandableTarget();
+    if (!t) return;
+    const profile = t.kind === "body"
+      ? SOL_SURFACE_PROFILES[t.ref]
+      : (t.ref && t.ref.profile ? t.ref.profile : null);
+    if (!profile) return;
+
+    this.rig.cancelTravel();
+    this.hoverTarget = null;
+    if (this.hudEls.hoverReticle) this.hudEls.hoverReticle.style.display = "none";
+    if (this.hudEls.tooltip) this.hudEls.tooltip.style.display = "none";
+    this.surface = new SurfaceWorld(t.name, profile);
+    this.surface.resize(window.innerWidth, window.innerHeight);
+    if (this.hudEls.labelsLayer) this.hudEls.labelsLayer.style.display = "none";
+    if (this.hudEls.poiArrow) this.hudEls.poiArrow.style.display = "none";
+    if (this.hudEls.poiLabel) this.hudEls.poiLabel.style.display = "none";
+    if (this.hudEls.touchUp) this.hudEls.touchUp.textContent = "JMP";
+  }
+
+  launchToOrbit() {
+    if (!this.surface) return;
+    this.surface.dispose();
+    this.surface = null;
+    if (this.hudEls.labelsLayer) this.hudEls.labelsLayer.style.display = "block";
+    if (this.hudEls.touchUp) this.hudEls.touchUp.textContent = "UP";
+  }
+
   toggleFullscreen() {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -2042,6 +2133,7 @@ export class UniverseSandbox {
     h.btnControls.addEventListener("click", () => togglePage("controls"));
     h.btnInfo.addEventListener("click", () => togglePage("info"));
     if (h.btnExotics) h.btnExotics.addEventListener("click", () => togglePage("exotics"));
+    if (h.btnLand) h.btnLand.addEventListener("click", (e) => { e.stopPropagation(); this.landOnPlanet(); });
     if (h.btnRescanExotics) h.btnRescanExotics.addEventListener("click", () => this.refreshExotics());
     h.btnEngage.addEventListener("click", () => { this.applySeed(h.seedInput.value); h.seedInput.blur(); });
     h.btnRandom.addEventListener("click", () => this.randomizeSeed());
@@ -2145,6 +2237,7 @@ export class UniverseSandbox {
         if (this.mouseCaptured) this.canvas.requestPointerLock?.();
         else document.exitPointerLock?.();
       } else if (k === "v") this.toggleDynamicSpeed();
+      else if (k === "l") this.landOnPlanet();
       else if (k === "h") this.goHome();
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
     });
@@ -2294,7 +2387,28 @@ export class UniverseSandbox {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      if (this.surface) this.surface.resize(window.innerWidth, window.innerHeight);
     });
+  }
+
+  _updateSurfaceHud() {
+    const h = this.hudEls;
+    const s = this.surface;
+    if (!s) return;
+    h.crumbTitle.textContent = `SURFACE · ${s.planetName.toUpperCase()}`;
+    const atmoTxt = s.hasAtmosphere ? "ATMOSPHERE" : "AIRLESS";
+    h.crumbSub.textContent = `${s.kind.toUpperCase()} · ${atmoTxt} · WASD WALK · SPACE JUMP · L ORBIT`;
+    h.speedReadout.textContent = `${s.walkSpeed.toFixed(0)} m/s · SURFACE`;
+    h.modeChip.textContent = "SURFACE MODE · ON FOOT";
+    h.coordsText.textContent = `XZ ${s.pos.x.toFixed(1)}m, ${s.pos.z.toFixed(1)}m · ALT ${(s.pos.y - s.eyeHeight).toFixed(1)}m`;
+    if (h.btnLand) {
+      h.btnLand.style.display = "block";
+      h.btnLand.textContent = "LAUNCH TO ORBIT (L)";
+      h.btnLand.classList.add("in-orbit");
+    }
+    if (h.transitBar) h.transitBar.style.display = "none";
+    const isTouchUi = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    h.crosshair.style.display = !isTouchUi && this.mouseCaptured && !this._isEditing() ? "block" : "none";
   }
 
   _updateHud() {
@@ -2362,6 +2476,16 @@ export class UniverseSandbox {
       if (h.hoverReticle) h.hoverReticle.style.display = "none";
     }
 
+    if (h.btnLand) {
+      const landable = this._getLandableTarget();
+      if (landable) {
+        h.btnLand.style.display = "block";
+        h.btnLand.textContent = `LAND ON ${landable.name.toUpperCase()} (L)`;
+        h.btnLand.classList.remove("in-orbit");
+      } else {
+        h.btnLand.style.display = "none";
+      }
+    }
     this._updateScreenLabels();
 
     // Nearest POI Arrow
@@ -2415,6 +2539,15 @@ export class UniverseSandbox {
     this.rig.controlsEnabled = !editing;
     this.rig.lookEnabled = !editing;
     this.rig.cursorLocked = this.mouseCaptured && !editing;
+
+    if (this.surface) {
+      if (!editing) {
+        this.surface.update(dt, this.heldKeys, this.mouse, this.rig.touchMove, this.rig.lookSensitivity);
+      }
+      this.renderer.render(this.surface.scene, this.surface.camera);
+      this._updateSurfaceHud();
+      return;
+    }
 
     if (this.trackedTarget) {
       const cur = this._targetAbs(this.trackedTarget);
