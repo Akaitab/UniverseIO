@@ -302,11 +302,18 @@ export class SurfaceWorld {
 
   _isInsideBlastCrater(dx, dy, dz) {
     const list = this.terrainCfg.blastCraters;
-    if (!list || list.length === 0) return false;
-    for (let i = 0; i < list.length; i++) {
-      const bc = list[i];
-      const dot = dx * bc.dx + dy * bc.dy + dz * bc.dz;
-      if (dot > Math.cos(bc.r * 1.18)) return true;
+    if (list && list.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        const bc = list[i];
+        if (dx * bc.dx + dy * bc.dy + dz * bc.dz > Math.cos(bc.r * 1.18)) return true;
+      }
+    }
+    const carves = this.terrainCfg.boreCarves;
+    if (carves && carves.length > 0) {
+      for (let i = 0; i < carves.length; i++) {
+        const bc = carves[i];
+        if (dx * bc.dx + dy * bc.dy + dz * bc.dz > Math.cos(bc.r * 1.12)) return true;
+      }
     }
     return false;
   }
@@ -369,7 +376,23 @@ export class SurfaceWorld {
 
   _groundRadiusAtDir(dx, dy, dz) {
     const h = sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0).height;
-    return this.radius + h * this.heightScale;
+    let r = this.radius + h * this.heightScale;
+    const carves = this.terrainCfg.boreCarves;
+    if (carves && carves.length > 0) {
+      for (let i = 0; i < carves.length; i++) {
+        const bc = carves[i];
+        const dot = dx * bc.dx + dy * bc.dy + dz * bc.dz;
+        if (dot < Math.cos(bc.r * 1.15)) continue;
+        const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
+        if (ang <= bc.r * 1.15) {
+          const t = Math.min(1.0, ang / bc.r);
+          const smooth = t < 0.72 ? 1.0 : Math.max(0, 1.0 - (t - 0.72) / 0.43);
+          const goalR = r + (bc.floorR - r) * smooth;
+          if (goalR < r) r = goalR;
+        }
+      }
+    }
+    return r;
   }
 
   _buildSkyAndLighting() {
