@@ -1060,7 +1060,7 @@ export class SurfaceWorld {
     const boring = Boolean(this.destruction && this.destruction.boreActive);
     if (boring) {
       // Smooth free-direction tunnel boring with bedrock safety floor (never falls forever!)
-      const vDir = (heldKeys[" "] || tm.lift > 0.5 ? 1 : 0) - (heldKeys["shift"] || heldKeys["c"] || tm.lift < -0.5 ? 1 : 0);
+      const vDir = (heldKeys[" "] || tm.lift > 0.5 ? 1 : 0) - (heldKeys["shift"] || tm.lift < -0.5 ? 1 : 0);
       const boreSpeed = Math.max(12, this.walkSpeed * (heldKeys["control"] ? 2.5 : 1.0));
       this.alt = Math.max(-this.radius + 12.0, this.alt + vDir * boreSpeed * dt);
       this.velRad = 0.0;

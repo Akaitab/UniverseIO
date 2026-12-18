@@ -19,7 +19,7 @@ export const SENSITIVITY_MAX = 2.50;
 export const DEFAULT_SENSITIVITY = 0.65;
 export const ROLL_DEG_PER_SECOND = 72.0;
 export const VELOCITY_SMOOTHING = 6.5;
-export const CANCEL_KEYS = ["w", "a", "s", "d", " ", "shift", "c", "q", "e", "control"];
+export const CANCEL_KEYS = ["w", "a", "s", "d", " ", "shift", "q", "e", "control"];
 
 const DEG2RAD = Math.PI / 180.0;
 const RAD2DEG = 180.0 / Math.PI;
@@ -427,7 +427,7 @@ export class CameraRig {
       const tm = this.touchMove || { fwd: 0, strafe: 0, lift: 0 };
       const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0) + (tm.fwd || 0);
       const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0) + (tm.strafe || 0);
-      const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) + (tm.lift || 0);
+      const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) + (tm.lift || 0);
       const fwd = this.forward, right = this.right, up = this.up;
       let dir = [
         fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,

@@ -1016,6 +1016,7 @@ export class UniverseSandbox {
     this.hudEls = hudEls;
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: "high-performance" });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setClearColor(new THREE.Color(0.003, 0.005, 0.012), 1.0);
@@ -1332,7 +1333,7 @@ export class UniverseSandbox {
     const tm = rig.touchMove || { fwd: 0, strafe: 0, lift: 0 };
     const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0) + (tm.fwd || 0);
     const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0) + (tm.strafe || 0);
-    const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) + (tm.lift || 0);
+    const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) + (tm.lift || 0);
     const fwd = rig.forward, right = rig.right, up = rig.up;
     let moveDir = [
       fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,
@@ -2260,7 +2261,7 @@ export class UniverseSandbox {
       else if (this.surface && k === "f") this.surface.fireWeapon();
       else if (this.surface && k === "r") this.surface.useWeapon();
       else if (!this.surface && this.spaceDestruction && k === "r") this.spaceDestruction.useWeapon();
-      else if (this.surface && k === "c") this.surface.clearCraters();
+      else if (k === "c") { if (this.surface) this.surface.clearCraters(); else if (this.spaceDestruction) this.spaceDestruction.resetAll(); }
       else if (k === "h") this.goHome();
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
     });
