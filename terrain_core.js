@@ -170,59 +170,61 @@ export function createTerrainConfig(profile) {
     isVeryHilly,
 
     // Orbit displacement scale (normalized fraction of planet radius)
-    orbitAmp: isGas ? 0.0 : (profile.terrainAmp ?? (kind === "oceanic" ? 0.022 : 0.032)),
+    orbitAmp: isGas ? 0.0 : (profile.terrainAmp ?? (kind === "oceanic" ? 0.026 : 0.036)),
     // Ground-view vertical scale in meters when walking on the surface
-    surfaceAmp: isGas ? 9.0 : (isVeryHilly ? 68.0 : 48.0),
-    // Angular radius (radians on unit sphere) mapped across walking patch
-    surfacePatchRadiusRad: isGas ? 0.12 : 0.24,
+    surfaceAmp: isGas ? 9.0 : (isVeryHilly ? 128.0 : 92.0),
+    // Angular radius (radians on unit sphere) mapped across walking patch so
+    // mountains, rolling hills, plains, and multiple craters are visible from spawn
+    surfacePatchRadiusRad: isGas ? 0.16 : 0.62,
 
     // Phase 1: Fractal noise & layers
     lacunarity: 2.0,
     gain: 0.5,
-    warpFreq: 1.45 + rng() * 0.85,
-    warpAmp: isGas ? 0.25 : (0.34 + rng() * 0.16),
+    warpFreq: 1.85 + rng() * 0.85,
+    warpAmp: isGas ? 0.25 : (0.36 + rng() * 0.14),
 
-    maskFreq: 1.15 + rng() * 0.55,
-    highlandEdge0: isVeryHilly ? -0.35 : -0.10,
-    highlandEdge1: isVeryHilly ? 0.15 : 0.35,
-    mountainEdge0: isVeryHilly ? 0.05 : 0.22,
-    mountainEdge1: isVeryHilly ? 0.48 : 0.62,
+    // Region masks tuned to signed fBm distribution (~[-0.45, +0.45])
+    maskFreq: 2.2 + rng() * 0.8,
+    highlandEdge0: isVeryHilly ? -0.32 : -0.18,
+    highlandEdge1: isVeryHilly ? 0.02 : 0.12,
+    mountainEdge0: isVeryHilly ? -0.06 : 0.04,
+    mountainEdge1: isVeryHilly ? 0.20 : 0.28,
 
-    plainsFreq: 3.6 + rng() * 1.4,
-    billowFreq: 2.8 + rng() * 1.2,
-    ridgeFreq: 3.4 + rng() * 1.5,
+    plainsFreq: 4.0 + rng() * 1.4,
+    billowFreq: 3.4 + rng() * 1.2,
+    ridgeFreq: 4.2 + rng() * 1.6,
     detailFreq: 18.0 + rng() * 6.0,
 
-    plainsAmp: isVeryHilly ? 0.10 : 0.07,
-    plainsDetailAmp: 0.035,
-    highlandAmp: isVeryHilly ? 0.44 : 0.28,
-    mountainAmp: isVeryHilly ? 1.05 : 0.88,
+    plainsAmp: isVeryHilly ? 0.14 : 0.09,
+    plainsDetailAmp: 0.04,
+    highlandAmp: isVeryHilly ? 0.52 : 0.34,
+    mountainAmp: isVeryHilly ? 1.25 : 1.05,
 
     billowOctaves: 4,
     ridgeOctaves: 5,
     detailOctaves: 3,
 
-    erosionK: 0.85 + rng() * 0.75,
-    baseOffset: kind === "oceanic" ? -0.06 : 0.0,
+    erosionK: 0.70 + rng() * 0.60,
+    // Oceanic worlds (like Earth) get positive offset so continents rise clearly above sea level
+    baseOffset: kind === "oceanic" ? -0.08 : 0.0,
 
-    // Phase 2: Multi-scale 3x3x3 grid craters (all dimensionless in unit-sphere coords)
+    // Phase 2: Multi-scale 3x3x3 grid craters (dimensionless on unit sphere)
     craterDensity,
-    craterBlendK: 0.04,       // smooth blend width for overlapping craters
-    craterDepthRatioMin: 0.10,
+    craterBlendK: 0.05,        // smooth blend width for overlapping craters
+    craterDepthRatioMin: 0.12,
     craterDepthRatioMax: 0.20,
-    craterHeightScale: 2.4,   // scales normalized crater bowl into terrain height units
-    craterRimWidth: 0.15,     // exp(-((d - 1) / 0.15)^2)
-    craterEjectaFactor: 0.40, // rimH * 0.4 * d^-3
-    craterPeakWidth: 0.12,    // exp(-(d / 0.12)^2)
-    craterLargeThreshold: 0.085, // radius above which central peak spawns
+    craterHeightScale: 6.8,    // bold unmistakable Barringer-style bowls
+    craterRimWidth: 0.15,      // exp(-((d - 1) / 0.15)^2)
+    craterEjectaFactor: 0.40,  // rimH * 0.4 * d^-3
+    craterPeakWidth: 0.12,     // exp(-(d / 0.12)^2)
+    craterLargeThreshold: 0.075, // radius above which central peak spawns
     craterScales: isGas ? [] : [
-      // { gridFreq, spawnProb, minRadFrac, maxRadFrac, seedOff }
       // Large basins / massive Barringer-style craters
-      { gridFreq: 3.0,  spawnProb: craterDensity * 0.45, minRadFrac: 0.22, maxRadFrac: 0.48, seedOff: 3101 },
+      { gridFreq: 3.0,  spawnProb: craterDensity * 0.55, minRadFrac: 0.26, maxRadFrac: 0.52, seedOff: 3101 },
       // Medium craters
-      { gridFreq: 8.0,  spawnProb: craterDensity * 0.65, minRadFrac: 0.20, maxRadFrac: 0.44, seedOff: 4201 },
+      { gridFreq: 7.5,  spawnProb: craterDensity * 0.72, minRadFrac: 0.24, maxRadFrac: 0.48, seedOff: 4201 },
       // Small dense craters (lots on Moon & Mercury)
-      { gridFreq: 18.0, spawnProb: craterDensity * 0.82, minRadFrac: 0.18, maxRadFrac: 0.40, seedOff: 5301 },
+      { gridFreq: 16.0, spawnProb: craterDensity * 0.88, minRadFrac: 0.22, maxRadFrac: 0.44, seedOff: 5301 },
     ],
 
     // Phase 3: Rock instancing density per terrain type
