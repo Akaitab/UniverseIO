@@ -148,6 +148,17 @@ export class DestructionSystem {
     this.meteors = [];
     this.charges = [];
     this.explosions = [];
+    this.activeQuakes = [];
+    this.tunnelSegs = [];
+    this._lastBorePos = null;
+    this._sharedTunnelRing = new THREE.CylinderGeometry(8.5, 8.5, 11.0, 14, 1, true);
+    this._sharedTunnelRing.rotateX(Math.PI / 2);
+    this._tunnelMat = new THREE.MeshStandardMaterial({
+      color: 0x3b312a,
+      roughness: 0.96,
+      metalness: 0.05,
+      side: THREE.BackSide,
+    });
     this.shakeAmp = 0;
 
     this._starTex = makeStarburstTexture();
@@ -208,8 +219,8 @@ export class DestructionSystem {
     if (this.world.lod.deformMolten) {
       this.world.lod.deformMolten(up.x, up.y, up.z, def.craterR);
     }
-    this._spawnComicExplosion(up, def, 0.85);
-    this.shakeAmp = Math.max(this.shakeAmp, def.shake);
+    // No comic explosion — just a warm low rumble shake!
+    this.shakeAmp = Math.max(this.shakeAmp, 0.9);
   }
 
   triggerEarthquake(targetDir) {
@@ -239,26 +250,26 @@ export class DestructionSystem {
         cur = nxt;
       }
     }
-    if (this.world.lod.deformQuake) {
-      this.world.lod.deformQuake(up.x, up.y, up.z, def.craterR, segments);
-    }
+    // Queue segments to rip open progressively in real time (zero explosion effect!)
+    const ordered = segments.map((seg, idx) => ({ seg, delay: (idx % 8) * 0.14 }));
+    this.activeQuakes.push({
+      queue: ordered,
+      elapsed: 0,
+      up,
+      craterR: def.craterR,
+    });
     if (this.world.destroyPropsInRadius) {
-      this.world.destroyPropsInRadius(up, def.craterR * 0.65);
+      this.world.destroyPropsInRadius(up, def.craterR * 0.45);
     }
-    // Dust bursts along epicenter & cardinal branches
-    this._spawnComicExplosion(up, { ...def, scale: 36, isNuke: false }, 0.85);
-    for (let i = 0; i < 4; i++) {
-      const s = segments[Math.min(segments.length - 1, i * 8 + 2)];
-      if (s) {
-        const p = new THREE.Vector3(s.bx, s.by, s.bz).normalize();
-        this._spawnComicExplosion(p, { ...def, scale: 22, isNuke: false }, 0.75);
-      }
-    }
-    this.shakeAmp = Math.max(this.shakeAmp, def.shake);
+    this.shakeAmp = Math.max(this.shakeAmp, def.shake * 0.85);
   }
 
   clearCraters() {
     this.world.terrainCfg.blastCraters = [];
+    this.activeQuakes.length = 0;
+    for (const seg of this.tunnelSegs) this.scene.remove(seg);
+    this.tunnelSegs.length = 0;
+    this._lastBorePos = null;
     if (this.world.restoreAllProps) this.world.restoreAllProps();
     if (this.world.syncOceanBlasts) this.world.syncOceanBlasts();
     this.world.lod.rebuildAll(this.world.pos);
@@ -620,21 +631,67 @@ export class DestructionSystem {
       }
     }
 
-    // Continuous Tunnel Bore excavation around the player in ANY direction!
-    if (this.boreActive && !this.world.terrainCfg.isGas) {
-      this._boreTimer -= dt;
-      if (this._boreTimer <= 0) {
-        this._boreTimer = 0.04;
-        const boreDir = this.world.up.clone().addScaledVector(this.world.forward, 0.025).normalize();
-        const targetFloorR = Math.max(this.world.radius - 180, this.world.radius + this.world.alt - this.world.eyeHeight - 0.6);
-        if (this.world.lod.deformBore) {
-          this.world.lod.deformBore(boreDir.x, boreDir.y, boreDir.z, 0.044, targetFloorR);
+    // Real-time animated Earthquake crack propagation
+    for (let i = this.activeQuakes.length - 1; i >= 0; i--) {
+      const q = this.activeQuakes[i];
+      q.elapsed += dt;
+      let carved = 0;
+      for (let j = q.queue.length - 1; j >= 0; j--) {
+        if (q.elapsed >= q.queue[j].delay) {
+          const item = q.queue[j];
+          q.queue.splice(j, 1);
+          if (this.world.lod.deformQuakeSegment) {
+            this.world.lod.deformQuakeSegment(item.seg);
+          }
+          carved++;
+          if (carved >= 3) break;
         }
-        if (this.world.destroyPropsInRadius) {
-          this.world.destroyPropsInRadius(boreDir, 0.052);
-        }
-        this.shakeAmp = Math.max(this.shakeAmp, 0.22);
       }
+      this.shakeAmp = Math.max(this.shakeAmp, 1.35 * (q.queue.length > 0 ? 1 : 0));
+      if (q.queue.length === 0) this.activeQuakes.splice(i, 1);
+    }
+
+    // True enclosed TUNNEL BORE: carves rock tunnel shell rings along your path
+    // without slicing away the mountain ceiling above you!
+    if (this.boreActive && !this.world.terrainCfg.isGas) {
+      const curPos = this.world.pos.clone();
+      const groundR = this.world._groundRadiusAtDir(this.world.up.x, this.world.up.y, this.world.up.z);
+      const nearSurface = Math.abs(curPos.length() - groundR) < 12.0;
+
+      // Carve small entry portal only right at the surface crossing
+      if (nearSurface) {
+        this._boreTimer -= dt;
+        if (this._boreTimer <= 0) {
+          this._boreTimer = 0.08;
+          const entryR = Math.max(12.0, curPos.length() - this.world.eyeHeight - 0.5);
+          if (this.world.lod.deformBore) {
+            this.world.lod.deformBore(this.world.up.x, this.world.up.y, this.world.up.z, 0.016, entryR);
+          }
+          if (this.world.destroyPropsInRadius) {
+            this.world.destroyPropsInRadius(this.world.up, 0.022);
+          }
+        }
+      }
+
+      // Stamp enclosed tunnel shell segments behind the player as they move
+      if (!this._lastBorePos || curPos.distanceTo(this._lastBorePos) >= 6.5) {
+        if (this._lastBorePos) {
+          const dir = new THREE.Vector3().subVectors(curPos, this._lastBorePos).normalize();
+          const mesh = new THREE.Mesh(this._sharedTunnelRing, this._tunnelMat);
+          mesh.position.copy(this._lastBorePos).addScaledVector(dir, 3.2);
+          mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+          this.scene.add(mesh);
+          this.tunnelSegs.push(mesh);
+          if (this.tunnelSegs.length > 260) {
+            const old = this.tunnelSegs.shift();
+            this.scene.remove(old);
+          }
+        }
+        this._lastBorePos = curPos;
+        this.shakeAmp = Math.max(this.shakeAmp, 0.18);
+      }
+    } else {
+      this._lastBorePos = null;
     }
 
     // Update falling meteors
@@ -791,5 +848,9 @@ export class DestructionSystem {
     this._sharedMeteorRock.dispose();
     this._sharedMeteorTail.dispose();
     this._sharedTendrils.forEach((g) => g.dispose());
+    this._sharedTunnelRing.dispose();
+    this._tunnelMat.dispose();
+    for (const s of this.tunnelSegs) this.scene.remove(s);
+    this.tunnelSegs.length = 0;
   }
 }

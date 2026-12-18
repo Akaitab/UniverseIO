@@ -978,7 +978,7 @@ export class SurfaceWorld {
       // Smooth free-direction tunnel boring with bedrock safety floor (never falls forever!)
       const vDir = (heldKeys[" "] || tm.lift > 0.5 ? 1 : 0) - (heldKeys["shift"] || heldKeys["c"] || tm.lift < -0.5 ? 1 : 0);
       const boreSpeed = Math.max(12, this.walkSpeed * (heldKeys["control"] ? 2.5 : 1.0));
-      this.alt = Math.max(-180 + this.eyeHeight, this.alt + vDir * boreSpeed * dt);
+      this.alt = Math.max(-this.radius + 12.0, this.alt + vDir * boreSpeed * dt);
       this.velRad = 0.0;
       this.grounded = true;
     } else {
@@ -987,7 +987,7 @@ export class SurfaceWorld {
 
       const gAlt = this._groundRadiusAtDir(this.up.x, this.up.y, this.up.z) - this.radius;
       const inDryCrater = this.kind === "oceanic" && this._isInsideBlastCrater(this.up.x, this.up.y, this.up.z);
-      const floorAlt = Math.max(-180, inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
+      const floorAlt = Math.max(-this.radius + 12.0, inDryCrater ? gAlt : Math.max(gAlt, this.oceanAlt - 0.15)) + this.eyeHeight;
       if (this.alt <= floorAlt) {
         this.alt = floorAlt;
         this.velRad = 0.0;

@@ -847,7 +847,7 @@ export class CubeSphereLOD {
    */
   deformBore(dirX, dirY, dirZ, boreAngR, targetFloorR) {
     const cosAffect = Math.cos(Math.min(Math.PI, boreAngR * 1.25));
-    const bedrockR = Math.max(200, this.radius - 180);
+    const bedrockR = 12.0;
     const clampedFloorR = Math.max(bedrockR, targetFloorR);
 
     for (const [key, mesh] of this.meshes.entries()) {
@@ -887,6 +887,81 @@ export class CubeSphereLOD {
           col[i]     += (0.28 - col[i]) * k;
           col[i + 1] += (0.22 - col[i + 1]) * k;
           col[i + 2] += (0.17 - col[i + 2]) * k;
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        this.cache.delete(key);
+      }
+    }
+  }
+
+
+  /**
+   * Real-time single-segment earthquake crack carver (called progressively per frame).
+   */
+  deformQuakeSegment(seg) {
+    const midX = (seg.ax + seg.bx) * 0.5;
+    const midY = (seg.ay + seg.by) * 0.5;
+    const midZ = (seg.az + seg.bz) * 0.5;
+    const ml = Math.hypot(midX, midY, midZ) || 1;
+    const dx = midX / ml, dy = midY / ml, dz = midZ / ml;
+    const segLen = Math.hypot(seg.bx - seg.ax, seg.by - seg.ay, seg.bz - seg.az);
+    const affectAng = segLen * 0.75 + seg.w * 2.4;
+    const cosAffect = Math.cos(Math.min(Math.PI, affectAng));
+    const hScale = this.heightScale;
+
+    for (const [key, mesh] of this.meshes.entries()) {
+      const geo = mesh.geometry;
+      const bs = geo.boundingSphere;
+      if (bs) {
+        const bl = Math.hypot(bs.center.x, bs.center.y, bs.center.z) || 1;
+        const bDot = (bs.center.x * dx + bs.center.y * dy + bs.center.z * dz) / bl;
+        const bAng = Math.min(Math.PI, bs.radius / Math.max(1, this.radius));
+        if (bDot < Math.cos(Math.min(Math.PI, affectAng + bAng + 0.04))) continue;
+      }
+
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color;
+      if (!posAttr || !colAttr) continue;
+      const pos = posAttr.array;
+      const col = colAttr.array;
+      let touched = false;
+      const abx = seg.bx - seg.ax, aby = seg.by - seg.ay, abz = seg.bz - seg.az;
+      const ab2 = abx * abx + aby * aby + abz * abz || 1e-8;
+
+      for (let i = 0; i < pos.length; i += 3) {
+        const px = pos[i], py = pos[i + 1], pz = pos[i + 2];
+        const rLen = Math.hypot(px, py, pz) || 1;
+        const vx = px / rLen, vy = py / rLen, vz = pz / rLen;
+        if (vx * dx + vy * dy + vz * dz < cosAffect) continue;
+
+        const t = Math.max(0, Math.min(1, ((vx - seg.ax) * abx + (vy - seg.ay) * aby + (vz - seg.az) * abz) / ab2));
+        const cx = seg.ax + abx * t, cy = seg.ay + aby * t, cz = seg.az + abz * t;
+        const dist = Math.hypot(vx - cx, vy - cy, vz - cz);
+
+        if (dist < seg.w) {
+          const c = Math.pow(1.0 - dist / seg.w, 1.8);
+          const sc = Math.max(12, rLen - 0.11 * c * hScale) / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+          const deepGlow = c > 0.78 ? (c - 0.78) * 2.8 : 0;
+          const k = Math.min(1, c * 1.4);
+          col[i]     += ((0.06 + deepGlow * 0.6) - col[i]) * k;
+          col[i + 1] += ((0.045 + deepGlow * 0.15) - col[i + 1]) * k;
+          col[i + 2] += (0.04 - col[i + 2]) * k;
+          touched = true;
+        } else if (dist < seg.w * 2.0) {
+          const lip = (1.0 - (dist - seg.w) / seg.w) * 0.5;
+          const sc = Math.max(12, rLen + 0.012 * lip * hScale) / rLen;
+          pos[i] = px * sc; pos[i + 1] = py * sc; pos[i + 2] = pz * sc;
+          col[i] *= (1 - lip * 0.22);
+          col[i + 1] *= (1 - lip * 0.24);
+          col[i + 2] *= (1 - lip * 0.26);
           touched = true;
         }
       }
