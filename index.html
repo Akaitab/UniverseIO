@@ -190,12 +190,53 @@
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
     }
 
+    .scale-panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      background: transparent;
+      border: none;
+      padding: 0 2px;
+      cursor: pointer;
+      margin-bottom: 2px;
+      color: var(--accent);
+    }
+
+    .scale-panel-head:hover {
+      color: #9bd0ff;
+    }
+
     .scale-panel-title {
       font-size: 10px;
       font-weight: 700;
       letter-spacing: 0.14em;
-      color: var(--accent);
-      margin-bottom: 2px;
+    }
+
+    .scale-chevron {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1;
+      font-weight: 700;
+    }
+
+    .scale-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .scale-panel.collapsed {
+      padding-bottom: 7px;
+      gap: 0;
+    }
+
+    .scale-panel.collapsed .scale-panel-head {
+      margin-bottom: 0;
+    }
+
+    .scale-panel.collapsed .scale-list {
+      display: none;
     }
 
     .scale-btn {
@@ -595,7 +636,11 @@
       display: none;
       align-items: center;
       gap: 12px;
-      z-index: 20;
+      z-index: 40;
+      pointer-events: auto;
+      touch-action: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     .touch-joy {
@@ -699,6 +744,81 @@
         display: none;
       }
     }
+
+    /* Exotic Finder panel */
+    .exotics-panel {
+      width: 310px;
+      max-height: 52vh;
+    }
+
+    .exotics-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      overflow-y: auto;
+      max-height: 40vh;
+      padding-right: 2px;
+    }
+
+    .exotic-row {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(115, 165, 255, 0.16);
+      border-radius: 3px;
+      padding: 6px 8px;
+      color: var(--text);
+      font-size: 10.5px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+
+    .exotic-row:hover {
+      background: rgba(109, 180, 255, 0.18);
+      border-color: var(--accent);
+    }
+
+    .exotic-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 600;
+    }
+
+    .exotic-badge {
+      font-size: 8.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 2px 5px;
+      border-radius: 2px;
+      background: rgba(109, 180, 255, 0.18);
+      color: #a9d4ff;
+    }
+
+    .cat-pulsar .exotic-badge { background: rgba(70, 235, 255, 0.22); color: #7ff4ff; }
+    .cat-neutron .exotic-badge { background: rgba(130, 195, 255, 0.22); color: #a7d5ff; }
+    .cat-hypergiant .exotic-badge { background: rgba(255, 110, 56, 0.24); color: #ffad82; }
+    .cat-black_hole .exotic-badge { background: rgba(255, 212, 122, 0.22); color: var(--gold); }
+    .cat-mega_ringed .exotic-badge { background: rgba(185, 130, 255, 0.22); color: #d6b2ff; }
+    .cat-binary .exotic-badge { background: rgba(120, 230, 180, 0.18); color: #92efc4; }
+
+    .exotic-dist {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 9.5px;
+      color: var(--dim);
+      white-space: nowrap;
+    }
+
+    .exotic-empty {
+      font-size: 11px;
+      color: var(--dim);
+      padding: 8px 2px;
+      text-align: center;
+    }
   </style>
   <script type="importmap">
     {
@@ -729,16 +849,31 @@
     <div class="nav hud-interactive">
       <button id="btnSettings" class="btn" type="button">SETTINGS</button>
       <button id="btnControls" class="btn" type="button">CONTROLS</button>
+      <button id="btnExotics" class="btn" type="button">EXOTICS</button>
       <button id="btnInfo" class="btn" type="button">INFO</button>
     </div>
 
     <!-- Scale Mode panel (matches main.py _build_scale_panel) -->
-    <div class="scale-panel hud-interactive">
-      <div class="scale-panel-title">SCALE MODE</div>
-      <button class="scale-btn active" data-mode="1" type="button">1  PLANET  ·  Interplanetary flight</button>
-      <button class="scale-btn" data-mode="2" type="button">2  SOLAR SYSTEM  ·  Nearby star systems</button>
-      <button class="scale-btn" data-mode="3" type="button">3  GALAXY  ·  Galactic crossing</button>
-      <button class="scale-btn" data-mode="4" type="button">4  UNIVERSE  ·  Cosmic sectors</button>
+    <div id="scalePanel" class="scale-panel hud-interactive">
+      <button id="scaleToggle" class="scale-panel-head" type="button" aria-expanded="true" title="Minimize / Expand Scale Mode">
+        <span class="scale-panel-title">SCALE MODE</span>
+        <span id="scaleChevron" class="scale-chevron">−</span>
+      </button>
+      <div class="scale-list">
+        <button class="scale-btn active" data-mode="1" type="button">1  PLANET  ·  Interplanetary flight</button>
+        <button class="scale-btn" data-mode="2" type="button">2  SOLAR SYSTEM  ·  Nearby star systems</button>
+        <button class="scale-btn" data-mode="3" type="button">3  GALAXY  ·  Galactic crossing</button>
+        <button class="scale-btn" data-mode="4" type="button">4  UNIVERSE  ·  Cosmic sectors</button>
+      </div>
+    </div>
+
+    <!-- Exotic Finder panel -->
+    <div id="panelExotics" class="panel exotics-panel hud-interactive">
+      <div class="field-row">
+        <div class="panel-title" style="border:none;padding:0;">Exotic Finder</div>
+        <button id="btnRescanExotics" class="btn" type="button" style="padding:3px 8px;font-size:9.5px;">RESCAN</button>
+      </div>
+      <div id="exoticsList" class="exotics-list"></div>
     </div>
 
     <!-- Settings panel -->
@@ -870,6 +1005,10 @@
       btnSettings: byId("btnSettings"),
       btnControls: byId("btnControls"),
       btnInfo: byId("btnInfo"),
+      btnExotics: byId("btnExotics"),
+      panelExotics: byId("panelExotics"),
+      btnRescanExotics: byId("btnRescanExotics"),
+      exoticsList: byId("exoticsList"),
       seedInput: byId("seedInput"),
       btnEngage: byId("btnEngage"),
       btnRandom: byId("btnRandom"),
@@ -883,6 +1022,9 @@
       transitFill: byId("transitFill"),
       btnAutoSlow: byId("btnAutoSlow"),
       btnFullscreen: byId("btnFullscreen"),
+      scalePanel: byId("scalePanel"),
+      scaleToggle: byId("scaleToggle"),
+      scaleChevron: byId("scaleChevron"),
       scaleButtons: Array.from(document.querySelectorAll("[data-mode]")),
       crumbTitle: byId("crumbTitle"),
       crumbSub: byId("crumbSub"),

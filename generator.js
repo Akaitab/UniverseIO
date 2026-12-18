@@ -634,7 +634,19 @@ const GAS_TINTS = [
   [0.88, 0.74, 1.00], [0.98, 0.78, 0.72], [0.70, 0.96, 0.94],
 ];
 
+export const EXOTIC_STAR_INFO = {
+  red_hypergiant:  { label: "Red Hypergiant",  color: [1.0, 0.36, 0.16], radiusSun: 6.2,  point: 5.4, mass: 18.0 },
+  blue_hypergiant: { label: "Blue Hypergiant", color: [0.46, 0.74, 1.0], radiusSun: 5.2,  point: 5.2, mass: 24.0 },
+  white_dwarf:     { label: "White Dwarf",     color: [0.88, 0.94, 1.0], radiusSun: 0.24, point: 3.1, mass: 0.85 },
+  neutron:         { label: "Neutron Star",    color: [0.58, 0.84, 1.0], radiusSun: 0.16, point: 3.4, mass: 1.7 },
+  pulsar:          { label: "Pulsar",          color: [0.45, 0.92, 1.0], radiusSun: 0.17, point: 3.9, mass: 1.8 },
+};
+
 export function spectralInfo(spectral) {
+  if (EXOTIC_STAR_INFO[spectral]) {
+    const e = EXOTIC_STAR_INFO[spectral];
+    return [e.color, e.radiusSun, e.label, e.point];
+  }
   for (const [, code, rgb, radius, label, point] of SPECTRAL) {
     if (code === spectral) return [rgb, radius, label, point];
   }
@@ -712,31 +724,139 @@ export function systemAtCell(galaxy, cell) {
     galaxy.centerKm[2] + offsetKm[2],
   ];
 
-  const spectral = spectralFor(rng.random());
-  const [color, radiusSun, , point] = spectralInfo(spectral);
-  const radiusJitter = rng.uniform(0.86, 1.16);
+  const exoticRoll = rng.random();
+  let starClass = "main";
+  if (exoticRoll < 0.06) starClass = "pulsar";
+  else if (exoticRoll < 0.13) starClass = "neutron";
+  else if (exoticRoll < 0.19) starClass = "white_dwarf";
+  else if (exoticRoll < 0.25) starClass = "red_hypergiant";
+  else if (exoticRoll < 0.30) starClass = "blue_hypergiant";
+
+  let spectral = spectralFor(rng.random());
+  let color, radiusSun, point, primaryMass;
+  if (starClass !== "main") {
+    const info = EXOTIC_STAR_INFO[starClass];
+    color = [...info.color];
+    radiusSun = info.radiusSun;
+    point = info.point;
+    primaryMass = info.mass;
+    spectral = starClass;
+  } else {
+    [color, radiusSun, , point] = spectralInfo(spectral);
+    primaryMass = SPECTRAL_MASS[spectral[0]] ?? 1.0;
+  }
+
+  const multRoll = rng.random();
+  let multiplicity = 1;
+  if (starClass === "main") {
+    if (multRoll < 0.09) multiplicity = 3;
+    else if (multRoll < 0.31) multiplicity = 2;
+  } else if (multRoll < 0.16) {
+    multiplicity = 2;
+  }
+
+  const name = systemName(rng);
+  const radiusJitter = rng.uniform(0.88, 1.15);
+  const primaryRadiusKm = R_SUN_KM * radiusSun * DISPLAY_RADIUS_SCALE * radiusJitter;
+
+  const stars = [];
+  const suffixes = ["A", "B", "C"];
+  const totalMassApprox = multiplicity === 1 ? primaryMass : primaryMass * (multiplicity === 2 ? 1.55 : 2.1);
+  const baseSepKm = starClass === "red_hypergiant" || starClass === "blue_hypergiant"
+    ? 0.22 * KM_PER_AU
+    : (starClass === "pulsar" || starClass === "neutron" || starClass === "white_dwarf"
+      ? 0.035 * KM_PER_AU
+      : 0.09 * KM_PER_AU);
+
+  if (multiplicity === 1) {
+    stars.push({
+      index: 0,
+      name,
+      starClass,
+      spectral,
+      starColor: color,
+      starRadiusKm: primaryRadiusKm,
+      mass: primaryMass,
+      orbitRadiusKm: 0.0,
+      orbitPhase: 0.0,
+      orbitSpeedDegDay: 0.0,
+      pulsarTiltRad: starClass === "pulsar" ? rng.uniform(0.32, 0.85) : 0.0,
+      pulsarSpinRadSec: starClass === "pulsar" ? rng.uniform(2.8, 7.5) : 0.0,
+    });
+  } else {
+    const sep = baseSepKm * rng.uniform(0.85, 1.45);
+    const orbitSpeed = rng.uniform(2.5, 9.5) * (starClass === "pulsar" || starClass === "neutron" ? 2.2 : 1.0);
+    const p0 = rng.uniform(0.0, TAU);
+    for (let si = 0; si < multiplicity; si++) {
+      let sc = starClass;
+      let sp = spectral;
+      let sCol = color;
+      let sRad = primaryRadiusKm;
+      let sMass = primaryMass;
+      if (si > 0) {
+        const compSpec = spectralFor(rng.random());
+        const [cc, cr] = spectralInfo(compSpec);
+        sc = "main";
+        sp = compSpec;
+        sCol = [...cc];
+        sMass = (SPECTRAL_MASS[compSpec[0]] ?? 0.8) * rng.uniform(0.7, 1.05);
+        sRad = R_SUN_KM * cr * DISPLAY_RADIUS_SCALE * rng.uniform(0.75, 1.05);
+      }
+      const distFrac = si === 0 ? 0.42 : (si === 1 ? 0.58 : 1.45);
+      const phase = si === 0 ? p0 : (si === 1 ? p0 + Math.PI : p0 + Math.PI * 0.5);
+      const speed = si === 2 ? orbitSpeed * 0.48 : orbitSpeed;
+      stars.push({
+        index: si,
+        name: `${name} ${suffixes[si]}`,
+        starClass: sc,
+        spectral: sp,
+        starColor: sCol,
+        starRadiusKm: sRad,
+        mass: sMass,
+        orbitRadiusKm: sep * distFrac,
+        orbitPhase: phase,
+        orbitSpeedDegDay: speed,
+        pulsarTiltRad: sc === "pulsar" ? rng.uniform(0.32, 0.85) : 0.0,
+        pulsarSpinRadSec: sc === "pulsar" ? rng.uniform(2.8, 7.5) : 0.0,
+      });
+    }
+  }
+
   const planetRoll = rng.random();
   let planetCount;
-  if (spectral === "M" || spectral === "K") {
-    planetCount = planetRoll < 0.85 ? rng.integers(1, 6) : rng.integers(4, 8);
+  if (starClass === "pulsar" || starClass === "neutron") {
+    planetCount = planetRoll < 0.72 ? rng.integers(1, 5) : 0;
+  } else if (starClass === "red_hypergiant" || starClass === "blue_hypergiant") {
+    planetCount = planetRoll < 0.82 ? rng.integers(2, 6) : 1;
+  } else if (spectral === "M" || spectral === "K") {
+    planetCount = planetRoll < 0.88 ? rng.integers(2, 6) : rng.integers(4, 8);
   } else if (spectral === "G" || spectral === "F") {
-    planetCount = planetRoll < 0.9 ? rng.integers(2, 8) : 0;
+    planetCount = planetRoll < 0.92 ? rng.integers(2, 8) : 1;
   } else {
-    planetCount = planetRoll < 0.72 ? rng.integers(0, 5) : 0;
+    planetCount = planetRoll < 0.80 ? rng.integers(1, 5) : 0;
   }
+
+  const maxStarOrbitAu = stars.reduce((m, s) => Math.max(m, s.orbitRadiusKm / KM_PER_AU), 0.0);
+  const localSeed = deriveSeed(galaxy.seed64, "planets", c[0], c[1], c[2]);
 
   return {
     galaxySector: galaxy.sector,
     sectorLocal: c,
     key: `${key3(galaxy.sector[0], galaxy.sector[1], galaxy.sector[2])}|${key3(c[0], c[1], c[2])}`,
-    name: systemName(rng),
+    name,
     spectral,
+    starClass,
+    multiplicity,
+    stars,
+    totalMass: totalMassApprox,
+    maxStarOrbitAu,
     starColor: color,
-    starRadiusKm: R_SUN_KM * radiusSun * DISPLAY_RADIUS_SCALE * radiusJitter,
+    starRadiusKm: primaryRadiusKm,
     pointSizePx: point,
     positionKm,
     planetCount,
-    localSeed: deriveSeed(galaxy.seed64, "planets", c[0], c[1], c[2]),
+    localSeed,
+    hasMegaRinged: (planetRoll > 0.56 && planetCount >= 2) || (starClass !== "main" && planetCount >= 2),
     isSol: false,
   };
 }
@@ -767,52 +887,240 @@ export function systemsNear(galaxy, cameraAbsKm, radiusCells = SYSTEM_STREAM_CEL
   return result;
 }
 
+const PLANET_PALETTES = {
+  rocky: [
+    [[0.22, 0.19, 0.16], [0.46, 0.38, 0.31], [0.72, 0.62, 0.50], [0.85, 0.78, 0.68]],
+    [[0.18, 0.17, 0.19], [0.38, 0.34, 0.36], [0.62, 0.55, 0.52], [0.82, 0.74, 0.66]],
+    [[0.28, 0.16, 0.11], [0.58, 0.31, 0.19], [0.80, 0.51, 0.32], [0.92, 0.74, 0.56]],
+    [[0.16, 0.21, 0.18], [0.34, 0.42, 0.35], [0.58, 0.64, 0.50], [0.80, 0.80, 0.72]],
+  ],
+  gas: [
+    [[0.24, 0.18, 0.13], [0.56, 0.42, 0.28], [0.82, 0.68, 0.49], [0.95, 0.86, 0.70]],
+    [[0.10, 0.19, 0.36], [0.19, 0.39, 0.68], [0.38, 0.64, 0.88], [0.74, 0.88, 0.98]],
+    [[0.26, 0.15, 0.28], [0.52, 0.28, 0.52], [0.78, 0.50, 0.68], [0.94, 0.78, 0.84]],
+    [[0.16, 0.26, 0.22], [0.28, 0.52, 0.44], [0.54, 0.76, 0.64], [0.84, 0.92, 0.82]],
+  ],
+  ice: [
+    [[0.30, 0.42, 0.56], [0.58, 0.72, 0.84], [0.82, 0.90, 0.96], [0.96, 0.98, 1.00]],
+    [[0.28, 0.34, 0.48], [0.52, 0.60, 0.78], [0.76, 0.82, 0.94], [0.94, 0.96, 1.00]],
+    [[0.24, 0.44, 0.48], [0.46, 0.70, 0.74], [0.74, 0.88, 0.90], [0.92, 0.98, 0.98]],
+  ],
+  volcanic: [
+    [[0.06, 0.05, 0.06], [0.16, 0.12, 0.11], [0.30, 0.18, 0.14], [1.00, 0.42, 0.08]],
+    [[0.05, 0.05, 0.08], [0.15, 0.13, 0.16], [0.32, 0.22, 0.18], [1.00, 0.62, 0.14]],
+    [[0.08, 0.04, 0.05], [0.22, 0.10, 0.09], [0.42, 0.16, 0.11], [1.00, 0.28, 0.06]],
+  ],
+  oceanic: [
+    [[0.04, 0.14, 0.32], [0.09, 0.31, 0.58], [0.24, 0.58, 0.42], [0.86, 0.88, 0.82]],
+    [[0.05, 0.18, 0.28], [0.10, 0.42, 0.56], [0.34, 0.62, 0.48], [0.90, 0.92, 0.86]],
+    [[0.08, 0.12, 0.34], [0.16, 0.28, 0.64], [0.42, 0.52, 0.68], [0.90, 0.94, 0.98]],
+  ],
+};
+
+const ATMO_COLORS = {
+  rocky:    [[0.55, 0.72, 0.96], [0.88, 0.66, 0.46], [0.72, 0.78, 0.86]],
+  gas:      [[0.92, 0.78, 0.54], [0.45, 0.76, 1.00], [0.82, 0.58, 0.94], [0.54, 0.88, 0.76]],
+  ice:      [[0.62, 0.86, 1.00], [0.78, 0.88, 1.00]],
+  volcanic: [[1.00, 0.46, 0.18], [0.94, 0.34, 0.16]],
+  oceanic:  [[0.36, 0.74, 1.00], [0.44, 0.86, 0.96]],
+};
+
 export function proceduralPlanets(system) {
   if (system.isSol || system.planetCount <= 0) return [];
-  const rng = makeRng(system.localSeed, "planets");
-  const mass = SPECTRAL_MASS[system.spectral[0]] ?? 1.0;
-  let semiMajor = rng.uniform(0.32, 0.55);
+  const mass = system.totalMass ?? (SPECTRAL_MASS[system.spectral[0]] ?? 1.0);
+  const minSafeAu = Math.max(
+    0.34,
+    (system.maxStarOrbitAu ?? 0.0) * 3.1,
+    system.starClass === "red_hypergiant" || system.starClass === "blue_hypergiant" ? 0.95 : 0.34
+  );
+  const baseRng = makeRng(system.localSeed, "orbits");
+  let semiMajor = minSafeAu + baseRng.uniform(0.08, 0.34);
   const planets = [];
   const letters = "bcdefghij";
+
   for (let i = 0; i < system.planetCount; i++) {
-    if (i > 0) semiMajor *= rng.uniform(1.32, 1.68);
-    const periodDays = 365.25 * Math.sqrt((semiMajor ** 3) / mass);
-    const isGas = i >= 2 && semiMajor > 1.15;
-    let texture, tint, radiusTrue, tilt, hasRing, kind;
-    if (isGas) {
-      texture = GAS_TEXTURES[rng.integers(0, GAS_TEXTURES.length)];
-      tint = GAS_TINTS[rng.integers(0, GAS_TINTS.length)];
-      radiusTrue = rng.uniform(26_000.0, 72_000.0);
-      tilt = rng.uniform(4.0, 28.0);
-      hasRing = rng.random() < 0.42;
-      kind = "gas";
+    const profileSeed = deriveSeed(system.localSeed, "planet_profile", system.sectorLocal[0], system.sectorLocal[1], system.sectorLocal[2], 0, i);
+    const rng = makeRng(profileSeed, "phys");
+    if (i > 0) semiMajor *= rng.uniform(1.36, 1.72);
+    const periodDays = 365.25 * Math.sqrt((semiMajor ** 3) / Math.max(0.15, mass));
+
+    const typeRoll = rng.random();
+    let kind;
+    if (semiMajor < minSafeAu + 0.55) {
+      kind = typeRoll < 0.45 ? "volcanic" : (typeRoll < 0.82 ? "rocky" : "oceanic");
+    } else if (i >= 2 && semiMajor > 1.35) {
+      kind = typeRoll < 0.62 ? "gas" : (typeRoll < 0.88 ? "ice" : "rocky");
     } else {
-      texture = ROCKY_TEXTURES[rng.integers(0, ROCKY_TEXTURES.length)];
-      tint = ROCKY_TINTS[rng.integers(0, ROCKY_TINTS.length)];
-      radiusTrue = rng.uniform(2_400.0, 9_500.0);
-      tilt = rng.uniform(0.0, 24.0);
-      hasRing = false;
-      kind = "rocky";
+      if (typeRoll < 0.30) kind = "rocky";
+      else if (typeRoll < 0.54) kind = "oceanic";
+      else if (typeRoll < 0.72) kind = "ice";
+      else if (typeRoll < 0.86) kind = "volcanic";
+      else kind = "gas";
     }
-    let spin = rng.uniform(8.0, 46.0);
+
+    const forceMegaRinged = system.hasMegaRinged && i === Math.min(system.planetCount - 1, 2);
+    if (forceMegaRinged) kind = "gas";
+
+    const isSuperEarth = (kind === "rocky" || kind === "oceanic" || kind === "ice") && rng.random() < 0.28;
+    const isMegaRinged = forceMegaRinged || (kind === "gas" && rng.random() < 0.36);
+
+    let radiusTrue, oblateness, terrainAmp;
+    if (kind === "gas") {
+      radiusTrue = isMegaRinged ? rng.uniform(54_000.0, 92_000.0) : rng.uniform(28_000.0, 68_000.0);
+      oblateness = rng.uniform(0.05, 0.12);
+      terrainAmp = 0.0;
+    } else if (isSuperEarth) {
+      radiusTrue = rng.uniform(9_800.0, 16_500.0);
+      oblateness = rng.uniform(0.01, 0.04);
+      terrainAmp = rng.uniform(0.018, 0.036);
+    } else {
+      radiusTrue = rng.uniform(2_600.0, 9_200.0);
+      oblateness = rng.uniform(0.004, 0.025);
+      terrainAmp = rng.uniform(0.016, 0.042);
+    }
+
+    const palList = PLANET_PALETTES[kind] || PLANET_PALETTES.rocky;
+    const palette = palList[rng.integers(0, palList.length)];
+    const hasRing = isMegaRinged || (kind === "gas" ? rng.random() < 0.48 : rng.random() < 0.14);
+    const rings = hasRing ? {
+      inner: isMegaRinged ? rng.uniform(1.32, 1.55) : rng.uniform(1.35, 1.60),
+      outer: isMegaRinged ? rng.uniform(3.05, 4.35) : rng.uniform(2.05, 2.75),
+      tiltDeg: rng.uniform(-22, 22),
+      opacity: isMegaRinged ? rng.uniform(0.84, 0.96) : rng.uniform(0.65, 0.88),
+      colors: [palette[1], palette[2], palette[3]],
+      bandSeed: Number(profileSeed & 0xffffffffn),
+    } : null;
+
+    const hasAtmo = kind !== "rocky" ? rng.random() < 0.88 : rng.random() < 0.46;
+    const atmoList = ATMO_COLORS[kind] || ATMO_COLORS.rocky;
+    const atmosphere = hasAtmo ? {
+      color: atmoList[rng.integers(0, atmoList.length)],
+      intensity: kind === "gas" ? rng.uniform(0.55, 0.85) : rng.uniform(0.45, 0.78),
+      thickness: rng.uniform(1.06, 1.13),
+    } : null;
+
+    const tilt = rng.uniform(2.0, 29.0);
+    let spin = rng.uniform(7.0, 46.0);
     if (rng.random() < 0.16) spin = -spin;
+    const displayRadiusKm = radiusTrue * DISPLAY_RADIUS_SCALE;
+
+    const texture = kind === "gas"
+      ? GAS_TEXTURES[rng.integers(0, GAS_TEXTURES.length)]
+      : ROCKY_TEXTURES[rng.integers(0, ROCKY_TEXTURES.length)];
+
+    const profile = {
+      seed: profileSeed.toString(16),
+      seedInt: Number(profileSeed & 0xffffffffn),
+      classification: kind,
+      isSuperEarth,
+      isMegaRinged,
+      radiusKm: radiusTrue,
+      displayRadiusKm,
+      oblateness,
+      terrainAmp,
+      terrainFreq: rng.uniform(2.8, 5.6),
+      craterDensity: kind === "rocky" || kind === "ice" ? rng.uniform(0.35, 0.95) : 0.0,
+      ridgeFactor: kind === "rocky" || kind === "ice" || kind === "volcanic" ? rng.uniform(0.3, 0.95) : 0.15,
+      lavaFactor: kind === "volcanic" ? rng.uniform(0.45, 0.95) : 0.0,
+      oceanLevel: kind === "oceanic" ? rng.uniform(0.46, 0.68) : 0.0,
+      palette,
+      atmosphere,
+      rings,
+    };
+
+    const subtitleTag = isMegaRinged ? "Mega-Ringed Giant"
+      : isSuperEarth ? `Super-Earth (${kind})`
+      : kind.charAt(0).toUpperCase() + kind.slice(1);
+
     planets.push({
       index: i,
       name: `${system.name} ${letters[Math.min(i, letters.length - 1)]}`,
       kind,
+      subtitleTag,
       texture,
-      tint,
+      tint: palette[2],
       semiMajorAu: semiMajor,
       periodDays,
-      displayRadiusKm: radiusTrue * DISPLAY_RADIUS_SCALE,
+      displayRadiusKm,
       hasRing,
       axialTiltDeg: tilt,
       spinHours: spin,
       phase: rng.uniform(0.0, TAU),
       inclination: rng.normal(0.0, 0.025),
+      profile,
     });
   }
   return planets;
+}
+
+export function findNearbyExotics(field, galaxy, cameraAbsKm, radiusCells = 10, maxPerCategory = 8) {
+  const entries = [];
+  const counts = {};
+  const push = (category, item) => {
+    counts[category] = (counts[category] || 0);
+    if (counts[category] >= maxPerCategory) return;
+    counts[category]++;
+    entries.push({ category, ...item });
+  };
+
+  if (field) {
+    const gals = field.galaxiesNear(cameraAbsKm, 1);
+    for (const g of gals.slice(0, 6)) {
+      push("black_hole", {
+        name: `${g.name} Core`,
+        typeLabel: "BLACK HOLE",
+        distKm: vecDist(g.centerKm, cameraAbsKm),
+        targetKind: "core",
+        galaxy: g,
+        absPos: g.centerKm,
+        radiusKm: g.radiusKm,
+      });
+    }
+  }
+
+  if (galaxy) {
+    const list = systemsNear(galaxy, cameraAbsKm, radiusCells);
+    for (const sys of list) {
+      if (sys.isSol) continue;
+      const distKm = vecDist(sys.positionKm, cameraAbsKm);
+      if (sys.starClass === "pulsar") {
+        push("pulsar", { name: sys.name, typeLabel: "PULSAR", distKm, targetKind: "system", system: sys, absPos: sys.positionKm, radiusKm: sys.starRadiusKm });
+      } else if (sys.starClass === "neutron") {
+        push("neutron", { name: sys.name, typeLabel: "NEUTRON STAR", distKm, targetKind: "system", system: sys, absPos: sys.positionKm, radiusKm: sys.starRadiusKm });
+      } else if (sys.starClass === "red_hypergiant") {
+        push("hypergiant", { name: sys.name, typeLabel: "RED HYPERGIANT", distKm, targetKind: "system", system: sys, absPos: sys.positionKm, radiusKm: sys.starRadiusKm });
+      } else if (sys.starClass === "blue_hypergiant") {
+        push("hypergiant", { name: sys.name, typeLabel: "BLUE HYPERGIANT", distKm, targetKind: "system", system: sys, absPos: sys.positionKm, radiusKm: sys.starRadiusKm });
+      } else if (sys.starClass === "white_dwarf") {
+        push("white_dwarf", { name: sys.name, typeLabel: "WHITE DWARF", distKm, targetKind: "system", system: sys, absPos: sys.positionKm, radiusKm: sys.starRadiusKm });
+      }
+      if (sys.multiplicity >= 2) {
+        push("binary", {
+          name: sys.name,
+          typeLabel: sys.multiplicity === 3 ? "TRINARY" : "BINARY",
+          distKm,
+          targetKind: "system",
+          system: sys,
+          absPos: sys.positionKm,
+          radiusKm: sys.starRadiusKm,
+        });
+      }
+      if (sys.hasMegaRinged && sys.planetCount >= 2) {
+        push("mega_ringed", {
+          name: `${sys.name} (Ringed Giant)`,
+          typeLabel: "MEGA-RINGED",
+          distKm,
+          targetKind: "mega_planet",
+          system: sys,
+          absPos: sys.positionKm,
+          radiusKm: sys.starRadiusKm,
+        });
+      }
+    }
+  }
+
+  entries.sort((a, b) => a.distKm - b.distKm);
+  return entries;
 }
 
 // ---------------------------------------------------------------------------

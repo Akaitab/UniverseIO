@@ -7,6 +7,7 @@
 import * as THREE from "three";
 import * as gen from "./generator.js";
 import * as solar from "./solar_system.js";
+import * as exotics from "./exotics.js";
 import { CameraRig, LOG_SPEED_MAX, formatDistance, formatSpeed } from "./camera_rig.js";
 
 // ---------------------------------------------------------------------------
@@ -682,14 +683,89 @@ class LocalSystemView {
     this.planets = gen.proceduralPlanets(system);
     this.starRadiusKm = system.starRadiusKm;
 
-    this.starAnchor = new THREE.Group();
-    this.starSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 32, 24),
-      new THREE.MeshBasicMaterial({ map: solar.tex("sun"), color: new THREE.Color(...system.starColor) })
-    );
-    this.starSphere.scale.setScalar(system.starRadiusKm);
-    this.starAnchor.add(this.starSphere);
-    this.scene.add(this.starAnchor);
+    this.starGroup = new THREE.Group();
+    this.scene.add(this.starGroup);
+    this.starViews = [];
+
+    const starSpecs = (system.stars && system.stars.length) ? system.stars : [{
+      index: 0,
+      name: system.name,
+      starClass: system.starClass || "main",
+      spectral: system.spectral,
+      starColor: system.starColor,
+      starRadiusKm: system.starRadiusKm,
+      orbitRadiusKm: 0.0,
+      orbitPhase: 0.0,
+      orbitSpeedDegDay: 0.0,
+      pulsarTiltRad: 0.0,
+      pulsarSpinRadSec: 0.0,
+    }];
+
+    for (const st of starSpecs) {
+      const anchor = new THREE.Group();
+      const sphere = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 32, 24),
+        new THREE.MeshBasicMaterial({ map: solar.tex("sun"), color: new THREE.Color(...st.starColor) })
+      );
+      sphere.scale.setScalar(st.starRadiusKm);
+      anchor.add(sphere);
+
+      let corona = null;
+      let pulsarRig = null;
+      let compactHalo = null;
+
+      if (st.starClass === "red_hypergiant" || st.starClass === "blue_hypergiant") {
+        corona = new THREE.Mesh(
+          new THREE.SphereGeometry(1, 32, 24),
+          exotics.makeHypergiantCoronaMaterial(st.starColor)
+        );
+        corona.scale.setScalar(st.starRadiusKm * 1.48);
+        anchor.add(corona);
+      } else if (st.starClass === "white_dwarf" || st.starClass === "neutron" || st.starClass === "pulsar") {
+        compactHalo = new THREE.Mesh(
+          new THREE.SphereGeometry(1, 24, 18),
+          exotics.makeAtmosphereMaterial(st.starColor, st.starClass === "pulsar" ? 1.3 : 1.05)
+        );
+        compactHalo.scale.setScalar(st.starRadiusKm * 2.6);
+        anchor.add(compactHalo);
+      }
+
+      if (st.starClass === "pulsar") {
+        pulsarRig = new THREE.Group();
+        const beamTilt = new THREE.Group();
+        beamTilt.rotation.z = st.pulsarTiltRad || 0.55;
+        const beamLen = Math.max(st.starRadiusKm * 26.0, 1.8e6);
+        const beamRad = Math.max(st.starRadiusKm * 2.2, 1.4e5);
+        const beamMat = exotics.makePulsarBeamMaterial(st.starColor);
+
+        const coneGeo = new THREE.ConeGeometry(beamRad, beamLen, 20, 1, true);
+        coneGeo.translate(0, beamLen * 0.5, 0);
+        const jetNorth = new THREE.Mesh(coneGeo, beamMat);
+        jetNorth.rotation.x = Math.PI;
+        const jetSouth = new THREE.Mesh(coneGeo, beamMat);
+        beamTilt.add(jetNorth);
+        beamTilt.add(jetSouth);
+        pulsarRig.add(beamTilt);
+        anchor.add(pulsarRig);
+      }
+
+      // Orbit ring for binary/trinary companions
+      let starOrbit = null;
+      if (st.orbitRadiusKm > 0.0) {
+        starOrbit = new THREE.LineSegments(
+          makeRingLineGeometry(st.orbitRadiusKm, 0.0, st.starColor),
+          solar.makeLineMaterial()
+        );
+        starOrbit.frustumCulled = false;
+        this.starGroup.add(starOrbit);
+      }
+
+      this.starGroup.add(anchor);
+      this.starViews.push({ spec: st, anchor, sphere, corona, pulsarRig, compactHalo, starOrbit });
+    }
+
+    // Legacy alias kept for compatibility
+    this.starAnchor = this.starGroup;
 
     this.orbitRoot = new THREE.Group();
     this.scene.add(this.orbitRoot);
@@ -708,44 +784,74 @@ class LocalSystemView {
       const tilt = new THREE.Group();
       tilt.rotation.z = rec.axialTiltDeg * DEG2RAD;
       anchor.add(tilt);
-      const sphere = new THREE.Mesh(
-        new THREE.SphereGeometry(1, 32, 24),
-        solar.makeSurfaceMaterial(solar.tex(rec.texture), rec.tint, 0.14)
-      );
+
+      const profile = rec.profile;
+      const assets = exotics.getProceduralPlanetAssets(profile);
+      const geo = exotics.makeDisplacedSphereGeometry(profile, 40, 28);
+      const mat = exotics.makeProceduralPlanetMaterial(assets, profile);
+      const sphere = new THREE.Mesh(geo, mat);
       sphere.scale.setScalar(rec.displayRadiusKm);
       sphere.frustumCulled = false;
       tilt.add(sphere);
 
+      let atmoMesh = null;
+      if (profile.atmosphere) {
+        atmoMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(1, 28, 20),
+          exotics.makeAtmosphereMaterial(profile.atmosphere.color, profile.atmosphere.intensity)
+        );
+        atmoMesh.scale.setScalar(rec.displayRadiusKm * profile.atmosphere.thickness);
+        atmoMesh.frustumCulled = false;
+        tilt.add(atmoMesh);
+      }
+
       let ring = null;
-      if (rec.hasRing) {
+      if (profile.rings && assets.ring) {
         ring = new THREE.Mesh(
-          solar.makeRingGeometry(1.35, 2.35, 128),
-          new THREE.MeshBasicMaterial({
-            map: solar.tex("saturn_ring"),
-            color: new THREE.Color(0.95, 0.90, 0.82),
-            transparent: true,
-            opacity: 0.90,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          })
+          solar.makeRingGeometry(profile.rings.inner, profile.rings.outer, 128),
+          exotics.makeRingShadowMaterial(assets.ring)
         );
         ring.scale.setScalar(rec.displayRadiusKm);
+        ring.rotation.x = (profile.rings.tiltDeg || 0) * DEG2RAD * 0.25;
+        ring.frustumCulled = false;
         tilt.add(ring);
       }
 
       this.scene.add(anchor);
-      this.bodies.push({ record: rec, orbit, anchor, tilt, sphere, ring, aKm, absPos: [...system.positionKm] });
+      this.bodies.push({ record: rec, orbit, anchor, tilt, sphere, atmoMesh, ring, aKm, absPos: [...system.positionKm] });
     }
   }
 
   update(originAbs, simDays, show = true) {
     const sys = this.system;
     const starLocal = vSub(sys.positionKm, originAbs);
-    this.starAnchor.position.set(starLocal[0], starLocal[1], starLocal[2]);
+    const tSec = simDays * 125.0; // smooth animation clock independent of tiny dt
+    this.starGroup.position.set(starLocal[0], starLocal[1], starLocal[2]);
     this.orbitRoot.position.set(starLocal[0], starLocal[1], starLocal[2]);
-    this.starAnchor.visible = show;
+    this.starGroup.visible = show;
     this.orbitRoot.visible = show;
-    this.starSphere.rotation.y = ((simDays * 17.0) % 360.0) * DEG2RAD;
+
+    for (const sv of this.starViews) {
+      const st = sv.spec;
+      if (st.orbitRadiusKm > 0.0) {
+        const ang = st.orbitPhase + simDays * st.orbitSpeedDegDay * DEG2RAD * 12.0;
+        sv.anchor.position.set(st.orbitRadiusKm * Math.cos(ang), 0, st.orbitRadiusKm * Math.sin(ang));
+      } else {
+        sv.anchor.position.set(0, 0, 0);
+      }
+      sv.sphere.rotation.y = ((simDays * 17.0) % 360.0) * DEG2RAD;
+      if (sv.corona) {
+        sv.corona.material.uniforms.uTime.value = tSec * 0.4;
+      }
+      if (sv.pulsarRig) {
+        const spin = (st.pulsarSpinRadSec || 4.0) * (performance.now() * 0.001);
+        sv.pulsarRig.rotation.y = spin;
+        sv.pulsarRig.children[0].children[0].material.uniforms.uTime.value = performance.now() * 0.001;
+      }
+      if (sv.starOrbit) {
+        sv.starOrbit.visible = show;
+      }
+    }
 
     const camPos = this.camera.position;
     const camAbs = [originAbs[0] + camPos.x, originAbs[1] + camPos.y, originAbs[2] + camPos.z];
@@ -764,10 +870,20 @@ class LocalSystemView {
       body.orbit.visible = show && vDist(absPos, camAbs) > 0.02 * gen.KM_PER_AU;
       const spin = ((simDays * 24.0) / Math.max(Math.abs(rec.spinHours), 0.25)) * 360.0 * 0.045 * (rec.spinHours < 0 ? -1 : 1);
       body.sphere.rotation.y = ((spin + rec.index * 41.0) % 360.0) * DEG2RAD;
+
       const l = vSub(starLocal, local);
       const ln = vNorm(l) || 1.0;
-      body.sphere.material.uniforms.uSunDir.value.set(l[0] / ln, l[1] / ln, l[2] / ln);
+      const sdx = l[0] / ln, sdy = l[1] / ln, sdz = l[2] / ln;
+      body.sphere.material.uniforms.uSunDir.value.set(sdx, sdy, sdz);
       body.sphere.material.uniforms.uCameraWorldPos.value.set(camPos.x, camPos.y, camPos.z);
+      if (body.atmoMesh) {
+        body.atmoMesh.material.uniforms.uSunDir.value.set(sdx, sdy, sdz);
+      }
+      if (body.ring) {
+        body.ring.material.uniforms.uSunDir.value.set(sdx, sdy, sdz);
+        body.ring.material.uniforms.uPlanetRadius.value = rec.displayRadiusKm;
+        body.ring.material.uniforms.uPlanetPos.value.set(local[0], local[1], local[2]);
+      }
     }
   }
 
@@ -776,10 +892,19 @@ class LocalSystemView {
   }
 
   destroy() {
-    this.scene.remove(this.starAnchor);
+    this.scene.remove(this.starGroup);
     this.scene.remove(this.orbitRoot);
-    for (const b of this.bodies) this.scene.remove(b.anchor);
+    for (const b of this.bodies) {
+      this.scene.remove(b.anchor);
+      b.sphere.geometry?.dispose();
+      b.sphere.material?.dispose();
+      b.atmoMesh?.geometry?.dispose();
+      b.atmoMesh?.material?.dispose();
+      b.ring?.geometry?.dispose();
+      b.ring?.material?.dispose();
+    }
     this.bodies = [];
+    this.starViews = [];
   }
 }
 
@@ -1319,7 +1444,7 @@ export class UniverseSandbox {
         const pr = this._projectToScreen(v.system.positionKm);
         if (!pr) continue;
         const dist = vDist(v.system.positionKm, camAbs);
-        const sp = gen.spectralInfo(v.system.spectral)[2];
+        const sp = gen.spectralInfo(v.system.spectral)[2] + (v.system.multiplicity >= 2 ? (v.system.multiplicity === 3 ? " · Trinary" : " · Binary") : "");
         const pl = v.system.planetCount === 1 ? "1 planet" : `${v.system.planetCount} planets`;
         candidates.push({
           kind: "system", key: `sys:${v.system.key}`, name: v.system.name,
@@ -1349,7 +1474,7 @@ export class UniverseSandbox {
           if (!pr) continue;
           const dist = Math.max(1, vDist(bodyAbs, camAbs));
           const rPx = Math.max(16, Math.min(180, Math.atan(radius / dist) * pr.k * 1.15 + 5));
-          const kindLabel = rec.kind === "gas" ? "Gas giant" : "Rocky planet";
+          const kindLabel = rec.subtitleTag || (rec.kind === "gas" ? "Gas giant" : "Rocky planet");
           candidates.push({
             kind: "proc_planet",
             key: `proc:${v.system.key}:${idx}`,
@@ -1746,6 +1871,94 @@ export class UniverseSandbox {
     }
   }
 
+  refreshExotics() {
+    const listEl = this.hudEls.exoticsList;
+    if (!listEl || !this.field) return;
+    const g = this._currentGalaxy();
+    const camAbs = this.rig.positionAbs;
+    const items = gen.findNearbyExotics(this.field, g, camAbs, 10, 6);
+    listEl.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "exotic-empty";
+      empty.textContent = "No exotic objects in nearby sectors.";
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `exotic-row cat-${item.category}`;
+      const left = document.createElement("span");
+      left.className = "exotic-name";
+      left.textContent = item.name;
+      const badge = document.createElement("span");
+      badge.className = "exotic-badge";
+      badge.textContent = item.typeLabel;
+      const dist = document.createElement("span");
+      dist.className = "exotic-dist";
+      dist.textContent = formatDistance(item.distKm);
+      row.appendChild(left);
+      row.appendChild(badge);
+      row.appendChild(dist);
+      row.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.jumpToExotic(item);
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  jumpToExotic(item) {
+    if (item.targetKind === "core" && item.galaxy) {
+      this._activateTarget({
+        kind: "core",
+        key: `core:${item.galaxy.key}`,
+        name: `${item.galaxy.name}  ·  Core`,
+        subtitle: "Supermassive black hole  ·  accretion disk",
+        absPos: [...item.galaxy.centerKm],
+        ref: item.galaxy,
+        radiusKm: item.galaxy.radiusKm,
+      });
+      return;
+    }
+    if (item.system) {
+      const sys = item.system;
+      if (!this.systemViews.has(sys.key)) {
+        this.systemViews.set(sys.key, new SystemView(this.scene, this.camera, sys));
+      }
+      const sv = this.systemViews.get(sys.key);
+      if (item.targetKind === "mega_planet") {
+        // Ensure LocalSystemView is materialized so we can jump straight to the ringed giant
+        if (!sv.local) sv.local = new LocalSystemView(this.scene, this.camera, sys);
+        const mr = sv.local.bodies.find((b) => b.record.profile && b.record.profile.isMegaRinged) || sv.local.bodies[0];
+        if (mr) {
+          this._activateTarget({
+            kind: "proc_planet",
+            key: `proc:${sys.key}:${mr.record.index}`,
+            sysKey: sys.key,
+            index: mr.record.index,
+            name: mr.record.name,
+            subtitle: `${mr.record.subtitleTag}  ·  ${mr.record.semiMajorAu.toFixed(2)} AU`,
+            absPos: [...mr.absPos],
+            ref: mr.record,
+            radiusKm: mr.record.displayRadiusKm,
+          });
+          return;
+        }
+      }
+      this._activateTarget({
+        kind: "system",
+        key: `sys:${sys.key}`,
+        name: sys.name,
+        subtitle: `${gen.spectralInfo(sys.spectral)[2]}${sys.multiplicity >= 2 ? ` · ${sys.multiplicity === 3 ? "Trinary" : "Binary"}` : ""}`,
+        absPos: [...sys.positionKm],
+        ref: sys,
+        radiusKm: sys.starRadiusKm,
+      });
+    }
+  }
+
   toggleFullscreen() {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -1765,10 +1978,14 @@ export class UniverseSandbox {
       h.panelSettings.classList.toggle("open", this._activePage === "settings");
       h.panelControls.classList.toggle("open", this._activePage === "controls");
       h.panelInfo.classList.toggle("open", this._activePage === "info");
+      if (h.panelExotics) h.panelExotics.classList.toggle("open", this._activePage === "exotics");
+      if (this._activePage === "exotics") this.refreshExotics();
     };
     h.btnSettings.addEventListener("click", () => togglePage("settings"));
     h.btnControls.addEventListener("click", () => togglePage("controls"));
     h.btnInfo.addEventListener("click", () => togglePage("info"));
+    if (h.btnExotics) h.btnExotics.addEventListener("click", () => togglePage("exotics"));
+    if (h.btnRescanExotics) h.btnRescanExotics.addEventListener("click", () => this.refreshExotics());
     h.btnEngage.addEventListener("click", () => { this.applySeed(h.seedInput.value); h.seedInput.blur(); });
     h.btnRandom.addEventListener("click", () => this.randomizeSeed());
     h.seedInput.addEventListener("keydown", (e) => {
@@ -1784,6 +2001,14 @@ export class UniverseSandbox {
     });
     h.btnAutoSlow.addEventListener("click", () => this.toggleDynamicSpeed());
     h.btnFullscreen.addEventListener("click", () => this.toggleFullscreen());
+    if (h.scaleToggle && h.scalePanel) {
+      h.scaleToggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const collapsed = h.scalePanel.classList.toggle("collapsed");
+        h.scaleToggle.setAttribute("aria-expanded", String(!collapsed));
+        if (h.scaleChevron) h.scaleChevron.textContent = collapsed ? "+" : "−";
+      });
+    }
     h.scaleButtons.forEach((btn) => {
       btn.addEventListener("click", () => this.setScaleMode(Number(btn.dataset.mode)));
     });
@@ -1912,8 +2137,15 @@ export class UniverseSandbox {
     this.canvas.addEventListener("touchend", endLookTouch, { passive: true });
     this.canvas.addEventListener("touchcancel", endLookTouch, { passive: true });
 
+    if (!this.rig.touchMove) this.rig.touchMove = { fwd: 0, strafe: 0, lift: 0 };
     if (h.touchJoy && h.touchJoyKnob) {
-      let joyId = null;
+      let joyPointerId = null;
+      const clearJoyKeys = () => {
+        this.heldKeys["w"] = false;
+        this.heldKeys["s"] = false;
+        this.heldKeys["a"] = false;
+        this.heldKeys["d"] = false;
+      };
       const updateJoy = (clientX, clientY) => {
         const rect = h.touchJoy.getBoundingClientRect();
         const cx = rect.left + rect.width * 0.5;
@@ -1924,48 +2156,74 @@ export class UniverseSandbox {
         const dist = Math.hypot(dx, dy);
         if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
         h.touchJoyKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
-        this.rig.touchMove.strafe = dx / maxR;
-        this.rig.touchMove.fwd = -dy / maxR;
+        const sx = dx / maxR;
+        const fy = -dy / maxR;
+        this.rig.touchMove.strafe = sx;
+        this.rig.touchMove.fwd = fy;
+        // Fallback key flags in case camera_rig.js is cached
+        this.heldKeys["d"] = sx > 0.25;
+        this.heldKeys["a"] = sx < -0.25;
+        this.heldKeys["w"] = fy > 0.25;
+        this.heldKeys["s"] = fy < -0.25;
+        if (this.rig.isTravelling && dist > 8) this.rig.cancelTravel();
       };
       const resetJoy = () => {
-        joyId = null;
+        joyPointerId = null;
         h.touchJoyKnob.style.transform = "translate(0px, 0px)";
         this.rig.touchMove.strafe = 0;
         this.rig.touchMove.fwd = 0;
+        clearJoyKeys();
       };
-      h.touchJoy.addEventListener("touchstart", (e) => {
+      h.touchJoy.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (joyId === null && e.changedTouches.length) {
-          const t = e.changedTouches[0];
-          joyId = t.identifier;
-          updateJoy(t.clientX, t.clientY);
-        }
-      }, { passive: false });
-      h.touchJoy.addEventListener("touchmove", (e) => {
-        for (const t of e.changedTouches) {
-          if (t.identifier === joyId) {
-            e.preventDefault();
-            updateJoy(t.clientX, t.clientY);
-          }
-        }
-      }, { passive: false });
-      h.touchJoy.addEventListener("touchend", (e) => {
-        for (const t of e.changedTouches) if (t.identifier === joyId) resetJoy();
-      }, { passive: true });
-      h.touchJoy.addEventListener("touchcancel", resetJoy, { passive: true });
+        e.stopPropagation();
+        if (joyPointerId !== null) return;
+        joyPointerId = e.pointerId;
+        h.touchJoy.setPointerCapture?.(e.pointerId);
+        updateJoy(e.clientX, e.clientY);
+      });
+      h.touchJoy.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== joyPointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        updateJoy(e.clientX, e.clientY);
+      });
+      const endJoy = (e) => {
+        if (e.pointerId !== joyPointerId) return;
+        e.stopPropagation();
+        resetJoy();
+      };
+      h.touchJoy.addEventListener("pointerup", endJoy);
+      h.touchJoy.addEventListener("pointercancel", endJoy);
+      h.touchJoy.addEventListener("lostpointercapture", () => { if (joyPointerId !== null) resetJoy(); });
     }
-    const bindLift = (btn, dir) => {
+    const bindLift = (btn, dir, keyName) => {
       if (!btn) return;
-      const start = (e) => { e.preventDefault(); this.rig.touchMove.lift = dir; btn.classList.add("active"); };
-      const stop = () => { if (this.rig.touchMove.lift === dir) this.rig.touchMove.lift = 0; btn.classList.remove("active"); };
-      btn.addEventListener("touchstart", start, { passive: false });
-      btn.addEventListener("touchend", stop, { passive: true });
-      btn.addEventListener("touchcancel", stop, { passive: true });
-      btn.addEventListener("mousedown", start);
-      window.addEventListener("mouseup", stop);
+      let activeId = null;
+      const start = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activeId = e.pointerId;
+        btn.setPointerCapture?.(e.pointerId);
+        this.rig.touchMove.lift = dir;
+        this.heldKeys[keyName] = true;
+        if (this.rig.isTravelling) this.rig.cancelTravel();
+        btn.classList.add("active");
+      };
+      const stop = (e) => {
+        if (e && activeId !== null && e.pointerId !== undefined && e.pointerId !== activeId) return;
+        activeId = null;
+        if (this.rig.touchMove.lift === dir) this.rig.touchMove.lift = 0;
+        this.heldKeys[keyName] = false;
+        btn.classList.remove("active");
+      };
+      btn.addEventListener("pointerdown", start);
+      btn.addEventListener("pointerup", stop);
+      btn.addEventListener("pointercancel", stop);
+      btn.addEventListener("lostpointercapture", () => stop(null));
     };
-    bindLift(h.touchUp, 1);
-    bindLift(h.touchDown, -1);
+    bindLift(h.touchUp, 1, " ");
+    bindLift(h.touchDown, -1, "shift");
 
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
