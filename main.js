@@ -2402,7 +2402,13 @@ export class UniverseSandbox {
     h.crumbSub.textContent = `${s.kind.toUpperCase()} · ${atmoTxt} · WASD WALK · SPACE JUMP · L ORBIT`;
     h.speedReadout.textContent = `${s.walkSpeed.toFixed(0)} m/s · SURFACE`;
     h.modeChip.textContent = "SURFACE MODE · ON FOOT";
-    h.coordsText.textContent = `XZ ${s.pos.x.toFixed(1)}m, ${s.pos.z.toFixed(1)}m · ALT ${(s.pos.y - s.eyeHeight).toFixed(1)}m`;
+    if (s.up) {
+      const lat = (Math.asin(Math.max(-1, Math.min(1, s.up.y))) * 180) / Math.PI;
+      const lon = (Math.atan2(s.up.x, s.up.z) * 180) / Math.PI;
+      h.coordsText.textContent = `LAT ${lat.toFixed(1)}° LON ${lon.toFixed(1)}° · ALT ${(s.alt - s.eyeHeight).toFixed(1)}m`;
+    } else {
+      h.coordsText.textContent = `XZ ${s.pos.x.toFixed(1)}m, ${s.pos.z.toFixed(1)}m · ALT ${(s.pos.y - s.eyeHeight).toFixed(1)}m`;
+    }
     if (h.btnLand) {
       h.btnLand.style.display = "block";
       h.btnLand.textContent = "LAUNCH TO ORBIT (L)";
