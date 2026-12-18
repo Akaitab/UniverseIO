@@ -116,7 +116,7 @@ class DestructionAudio {
     this.ctx = null;
   }
   _ensure() {
-    if (!DESTRUCTION_CONFIG.audioEnabled) return null;
+    if (!DESTRUCTION_CONFIG.audioEnabled || window.__STELLAR_AUDIO_MUTED) return null;
     if (!this.ctx && (window.AudioContext || window.webkitAudioContext)) {
       try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; }
     }

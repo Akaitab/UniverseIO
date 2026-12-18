@@ -10,6 +10,7 @@ import * as solar from "./solar_system.js";
 import * as exotics from "./exotics.js";
 import { SurfaceWorld, SOL_SURFACE_PROFILES, canLandOnTarget } from "./surface_mode.js";
 import { SpaceDestruction } from "./space_destruction.js";
+import { StellarAudio } from "./audio.js";
 import { CameraRig, LOG_SPEED_MAX, formatDistance, formatSpeed } from "./camera_rig.js";
 
 // ---------------------------------------------------------------------------
@@ -1115,6 +1116,8 @@ export class UniverseSandbox {
     this.simTime = 0.0;
     this.solar.update([0, 0, 0], 0.0, true, true);
     this.spaceDestruction = new SpaceDestruction(this);
+    this.audio = new StellarAudio();
+    window.__stellarAudio = this.audio;
 
     if (resetView) {
       const [camAbs, lookAbs] = this.homePose();
@@ -1232,6 +1235,7 @@ export class UniverseSandbox {
 
     this.solar.update(origin, dt, editing, mode === 1 || mode === 2);
     if (this.spaceDestruction) this.spaceDestruction.update(dt, origin, Boolean(this.surface), mode);
+    if (this.audio) this.audio.update(this, dt);
     for (const v of this.galaxyViews.values()) {
       v.update(origin, camAbs, this.simTime, mode === 3 || mode === 4, mode === 3);
     }

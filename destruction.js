@@ -244,6 +244,7 @@ export class DestructionSystem {
   }
 
   triggerMoltenZone(targetDir) {
+    if (window.__stellarAudio) window.__stellarAudio.playMolten();
     const up = targetDir.clone().normalize();
     const def = WEAPON_DEFS.molten;
     if (this.world.destroyPropsInRadius) {
@@ -257,6 +258,7 @@ export class DestructionSystem {
   }
 
   triggerEarthquake(targetDir) {
+    if (window.__stellarAudio) window.__stellarAudio.playEarthquake();
     const up = targetDir.clone().normalize();
     const { right, fwd } = buildBasis(up);
     const def = WEAPON_DEFS.quake;
@@ -642,6 +644,10 @@ export class DestructionSystem {
   }
 
   _detonate(up, def, scaleMul = 1.0) {
+    if (window.__stellarAudio) {
+      if (def && def.id === "nuke") window.__stellarAudio.playNukeBlast();
+      else window.__stellarAudio.playMeteorImpact(scaleMul);
+    }
     this._spawnComicExplosion(up, def, scaleMul);
     try {
       this._carveCrater(up, def, scaleMul);
