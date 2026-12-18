@@ -739,9 +739,15 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
   if (info.ejectaRay > 0.02) {
     rgb = lerpRgb(rgb, warmLight, info.ejectaRay * 0.30);
   }
-  // Ridge tops lighter
-  if (info.ridgeMask > 0.02) {
-    rgb = lerpRgb(rgb, pal[3], info.ridgeMask * 0.38);
+  // White alpine / frost-capped mountain peaks (organic noisy snowline!)
+  if (cfg.kind !== "volcanic" && !cfg.isGas) {
+    const snowNoise = fbm3DSigned(nx * 14.0, ny * 14.0, nz * 14.0, cfg.seed + 1999, 2) * 0.14;
+    const elevSnow = smoothstep(0.54, 0.80, t + snowNoise);
+    const peakSnow = smoothstep(0.18, 0.58, info.ridgeMask + snowNoise * 0.8);
+    const snowAmt = Math.max(elevSnow, peakSnow) * (slope < 0.42 ? 1.0 : 0.45);
+    if (snowAmt > 0.01) {
+      rgb = lerpRgb(rgb, [0.95, 0.96, 0.98], Math.min(0.95, snowAmt * 0.92));
+    }
   }
 
   // Fake AO darkening crater floor edges & valley bottoms

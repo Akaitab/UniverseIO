@@ -64,7 +64,7 @@ function makeOrganicRockGeo(radius, detail, seed, sx = 1, sy = 1, sz = 1) {
 function makeDetailedTerrainMaterial(isGas, kind) {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: isGas ? 1.0 : (kind === "ice" ? 0.38 : 0.90),
+    roughness: isGas ? 1.0 : (kind === "ice" ? 0.42 : 0.97),
     metalness: kind === "ice" ? 0.14 : 0.03,
   });
 
@@ -107,30 +107,47 @@ function makeDetailedTerrainMaterial(isGas, kind) {
            }`
         )
         .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+           {
+             // Fine sandy/regolith albedo grain so flat ground never looks smooth or plastic
+             float d = length(vViewPosition);
+             float gFade = clamp(1.0 - d / 190.0, 0.0, 1.0);
+             if (gFade > 0.01) {
+               float coarse = detNoise(vDetailWorldPos * 1.4) - 0.5;
+               float medium = detNoise(vDetailWorldPos * 5.2) - 0.5;
+               float grit   = detHash(floor(vDetailWorldPos * 16.0)) - 0.5;
+               float grain  = coarse * 0.14 + medium * 0.12 + grit * 0.10;
+               diffuseColor.rgb = clamp(diffuseColor.rgb + grain * gFade, 0.0, 1.0);
+             }
+           }`
+        )
+        .replace(
           "#include <normal_fragment_maps>",
           `#include <normal_fragment_maps>
            {
              float d = length(vViewPosition);
-             float fade = clamp(1.0 - d / 170.0, 0.0, 1.0);
+             float fade = clamp(1.0 - d / 190.0, 0.0, 1.0);
              if (fade > 0.01) {
-               // Triplanar sampling weights so steep cliffs never stretch
+               // Dual-octave triplanar sand/rock grain normal (zero stretching on steep cliffs)
                vec3 blend = abs(normalize(vDetailWorldNorm));
                blend = pow(blend, vec3(4.0));
                blend /= max(0.0001, blend.x + blend.y + blend.z);
-               float sc = 1.15;
-               float e = 0.08;
-               vec3 px = vDetailWorldPos.zyx * sc;
-               vec3 py = vDetailWorldPos.xzy * sc;
-               vec3 pz = vDetailWorldPos.xyz * sc;
-               float gx = detNoise(px + vec3(e,0,0)) - detNoise(px);
-               float gy = detNoise(py + vec3(e,0,0)) - detNoise(py);
-               float gz = detNoise(pz + vec3(e,0,0)) - detNoise(pz);
-               float nX = gx * blend.x + gy * blend.y + gz * blend.z;
-               float gxz = detNoise(px + vec3(0,0,e)) - detNoise(px);
-               float gyz = detNoise(py + vec3(0,0,e)) - detNoise(py);
-               float gzz = detNoise(pz + vec3(0,0,e)) - detNoise(pz);
-               float nZ = gxz * blend.x + gyz * blend.y + gzz * blend.z;
-               normal = normalize(normal + vec3(nX, 0.0, nZ) * (0.34 * fade));
+               float e = 0.06;
+               float sc1 = 2.6;
+               vec3 px = vDetailWorldPos.zyx * sc1;
+               vec3 py = vDetailWorldPos.xzy * sc1;
+               vec3 pz = vDetailWorldPos.xyz * sc1;
+               float gx = (detNoise(px + vec3(e,0,0)) - detNoise(px)) * blend.x +
+                          (detNoise(py + vec3(e,0,0)) - detNoise(py)) * blend.y +
+                          (detNoise(pz + vec3(e,0,0)) - detNoise(pz)) * blend.z;
+               float gz = (detNoise(px + vec3(0,0,e)) - detNoise(px)) * blend.x +
+                          (detNoise(py + vec3(0,0,e)) - detNoise(py)) * blend.y +
+                          (detNoise(pz + vec3(0,0,e)) - detNoise(pz)) * blend.z;
+               float sc2 = 9.5;
+               float gx2 = detNoise(vDetailWorldPos * sc2 + vec3(e,0,0)) - detNoise(vDetailWorldPos * sc2);
+               float gz2 = detNoise(vDetailWorldPos * sc2 + vec3(0,0,e)) - detNoise(vDetailWorldPos * sc2);
+               normal = normalize(normal + vec3(gx * 0.62 + gx2 * 0.36, 0.0, gz * 0.62 + gz2 * 0.36) * fade);
              }
            }`
         );
