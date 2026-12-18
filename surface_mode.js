@@ -2,23 +2,21 @@
  * surface_mode.js — Deterministic 3D planetary surface landing & ground walking
  * mode for STELLAR ATLAS.
  *
- * Features:
- * - Land on ANY planet (rocky, ice, volcanic, oceanic, AND gas giants with
- *   ultra-thick cloud-deck fog).
- * - 40% seed-driven chance for non-gas worlds to be "very hilly" (dramatic
- *   rolling/ridged hills); otherwise gentle plains with scattered peaks.
- * - Scattered seed-decided towering mountains (not noisy everywhere).
- * - High seed-driven Barringer-style impact craters (especially dense on the
- *   Moon & Mercury) with flat bowl floors, steep darkened inner walls, and
- *   raised outer ejecta rims.
- * - Giant multi-band planetary ring arch soaring across the sky on ringed
- *   worlds (Saturn, Uranus, and procedural ringed planets).
- * - Grounded, organic rock cavern grottoes embedded deeply into the terrain
- *   (no floating pipes or ocean-blue rock).
- * - Procedural trees EXCLUSIVE to Earth (kept clear of cave mouths).
+ * Implements Phases 1-5 on top of terrain_core.js & cube_sphere_lod.js:
+ * - Phase 1: Pure deterministic 3D noise (fBm, ridged, billow, warp, masks, erosion).
+ * - Phase 2: Multi-scale 3x3x3 seeded grid craters (flat floor, rim, ejecta, peaks, age).
+ * - Phase 3: Seeded GPU-instanced rocks (displaced icosphere, power-law sizes,
+ *            matching terrain palette, soft dark contact shadows) + shader detail normal.
+ * - Phase 4: Height/slope/crater/patch vertex coloring + cheap fake AO.
+ * - Phase 5: Cube-sphere quadtree LOD (33x33 chunks, skirts, finite-difference normals,
+ *            octave clamping, inline Blob Web Worker, typed-array cache).
+ * - Preserves: Land on ANY planet (including gas giants), sky rings, grounded rocky
+ *              caves, and Earth-exclusive trees.
  */
 
 import * as THREE from "three";
+import { createTerrainConfig, sampleTerrainInfo, sampleTerrainColor, valueNoise3DWithDeriv } from "./terrain_core.js";
+import { CubeSphereLOD } from "./cube_sphere_lod.js";
 
 const TAU = Math.PI * 2.0;
 
@@ -40,45 +38,92 @@ function hash2(ix, iz, seed) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function valueNoise2D(x, z, seed) {
-  const ix = Math.floor(x), iz = Math.floor(z);
-  const fx = x - ix, fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uz = fz * fz * (3 - 2 * fz);
-  const a = hash2(ix, iz, seed);
-  const b = hash2(ix + 1, iz, seed);
-  const c = hash2(ix, iz + 1, seed);
-  const d = hash2(ix + 1, iz + 1, seed);
-  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
-}
-
-function fbm2D(x, z, seed, octaves = 4) {
-  let sum = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
-  for (let i = 0; i < octaves; i++) {
-    sum += valueNoise2D(x * freq, z * freq, seed + i * 977) * amp;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.04;
-  }
-  return sum / norm;
-}
-
 function lerpRgb(a, b, t) {
   const k = Math.min(1, Math.max(0, t));
   return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 
 function makeOrganicRockGeo(radius, detail, seed, sx = 1, sy = 1, sz = 1) {
-  const geo = new THREE.DodecahedronGeometry(radius, detail);
+  const geo = new THREE.IcosahedronGeometry(radius, detail);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const n = fbm2D(x * 0.25 + y * 0.19, z * 0.25 - y * 0.17, seed, 3);
-    const s = 0.78 + n * 0.44;
+    const [n1] = valueNoise3DWithDeriv(x * 1.45, y * 1.45, z * 1.45, seed);
+    const [n2] = valueNoise3DWithDeriv(x * 3.1, y * 3.1, z * 3.1, seed + 131);
+    const s = 0.80 + n1 * 0.22 + n2 * 0.10;
     pos.setXYZ(i, x * s * sx, y * s * sy, z * s * sz);
   }
   geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Inject high-frequency procedural detail normal perturbation into MeshStandardMaterial
+ * so close-up terrain has tactile micro-grain without adding geometry (Phase 3).
+ */
+function makeDetailedTerrainMaterial(isGas, kind) {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: isGas ? 1.0 : (kind === "ice" ? 0.38 : 0.90),
+    metalness: kind === "ice" ? 0.14 : 0.03,
+  });
+
+  if (!isGas) {
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+           varying vec3 vDetailWorldPos;`
+        )
+        .replace(
+          "#include <worldpos_vertex>",
+          `#include <worldpos_vertex>
+           vDetailWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+           varying vec3 vDetailWorldPos;
+           float detHash(vec3 p) {
+             p = fract(p * 0.3183099 + 0.1);
+             p *= 17.0;
+             return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+           }
+           float detNoise(vec3 x) {
+             vec3 i = floor(x);
+             vec3 f = fract(x);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(mix(detHash(i + vec3(0,0,0)), detHash(i + vec3(1,0,0)), f.x),
+                   mix(detHash(i + vec3(0,1,0)), detHash(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(detHash(i + vec3(0,0,1)), detHash(i + vec3(1,0,1)), f.x),
+                   mix(detHash(i + vec3(0,1,1)), detHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+           }`
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>
+           {
+             float d = length(vViewPosition);
+             float fade = clamp(1.0 - d / 160.0, 0.0, 1.0);
+             if (fade > 0.01) {
+               vec3 p = vDetailWorldPos * 1.15;
+               float e = 0.08;
+               float n0 = detNoise(p);
+               float nx = detNoise(p + vec3(e, 0.0, 0.0)) - n0;
+               float ny = detNoise(p + vec3(0.0, e, 0.0)) - n0;
+               float nz = detNoise(p + vec3(0.0, 0.0, e)) - n0;
+               vec3 fineGrad = vec3(nx, ny, nz) * (0.28 * fade);
+               normal = normalize(normal + fineGrad);
+             }
+           }`
+        );
+    };
+  }
+  return mat;
 }
 
 // Deterministic profiles for ALL hardcoded Solar System bodies (including gas giants!)
@@ -88,7 +133,7 @@ export const SOL_SURFACE_PROFILES = {
     seedInt: 1011,
     classification: "rocky",
     radiusKm: 2439.7,
-    craterDensity: 1.0,
+    craterDensity: 0.92,
     ridgeFactor: 0.55,
     lavaFactor: 0.0,
     oceanLevel: 0.0,
@@ -115,7 +160,7 @@ export const SOL_SURFACE_PROFILES = {
     isEarth: true,
     classification: "oceanic",
     radiusKm: 6371.0,
-    craterDensity: 0.06,
+    craterDensity: 0.05,
     ridgeFactor: 0.70,
     lavaFactor: 0.0,
     oceanLevel: 0.30,
@@ -232,12 +277,15 @@ export class SurfaceWorld {
     this.kind = profile.classification || "rocky";
     this.isGas = this.kind === "gas";
     this.isEarth = Boolean(profile.isEarth || (planetName === "Earth" && this.seed === 3033));
-    this.isMoon = Boolean(planetName === "Moon" && this.seed === 5055);
-    this.isMercury = Boolean(planetName === "Mercury" && this.seed === 1011);
     this.hasAtmosphere = this.isGas || Boolean(profile.atmosphere);
 
+    // Single source of truth config shared with orbit view & cube-sphere LOD worker
+    this.terrainCfg = profile._terrainCfg || createTerrainConfig(profile);
+    profile._terrainCfg = this.terrainCfg;
+    this.isVeryHilly = this.terrainCfg.isVeryHilly;
+
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.15, 2400);
+    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.15, 2800);
     this.camera.rotation.order = "YXZ";
 
     // Physics tuning (realistic walking speed & planet-scaled gravity)
@@ -256,98 +304,14 @@ export class SurfaceWorld {
     this._jumpQueued = false;
 
     this.worldSize = 420;
-    this.segments = 160;
+    this.segments = 128;
     this.pal = profile.palette || [[0.2, 0.2, 0.2], [0.45, 0.45, 0.45], [0.7, 0.7, 0.7], [0.9, 0.9, 0.9]];
     this.oceanY = this.kind === "oceanic" ? 0.0 : -9999.0;
-    this.lavaF = profile.lavaFactor ?? 0.0;
     this.caveZones = [];
-
-    const rng = mulberry32(this.seed + 42);
-    const hillRng = mulberry32(this.seed + 7777);
-
-    // 40% chance for any non-gas planet to have dramatic very hilly terrain
-    this.isVeryHilly = !this.isGas && hillRng() < 0.40;
-
-    // Seed decides whether solid planet is worthy of scattered mountains
-    this.hasMountains = !this.isGas && (this.isEarth || rng() < 0.65);
-    this.mountains = [];
-    if (this.hasMountains) {
-      const mCount = 3 + Math.floor(rng() * 4); // 3 to 6 scattered towering peaks
-      for (let i = 0; i < mCount; i++) {
-        const ang = (i / mCount) * TAU + (rng() - 0.5) * 0.7;
-        const dist = 68 + rng() * 112; // kept well clear of spawn
-        this.mountains.push([
-          Math.cos(ang) * dist,
-          Math.sin(ang) * dist,
-          36 + rng() * 34, // base radius
-          34 + rng() * 52, // dramatic peak height
-          rng() * TAU,     // ridge orientation
-        ]);
-      }
-    }
-
-    // Seed-driven crater density (generally high on solid/airless worlds, extreme on Moon & Mercury)
-    this.craters = [];
-    if (!this.isGas) {
-      let craterD = profile.craterDensity ?? 0.55;
-      if (this.isMoon) {
-        craterD = 1.45;
-      } else if (this.isMercury) {
-        craterD = 1.30;
-      } else if (!this.isEarth) {
-        // Seed decides how heavily cratered this world is — biased generally high
-        const seedBoost = rng();
-        craterD = Math.min(1.35, Math.max(craterD, 0.35 + seedBoost * 0.90));
-      }
-
-      if (craterD > 0.04) {
-        const smallCount = this.isEarth
-          ? Math.round(3 + craterD * 10)
-          : Math.round(14 + craterD * 32); // up to ~60 small craters on Moon
-        for (let i = 0; i < smallCount; i++) {
-          this.craters.push([
-            (rng() - 0.5) * this.worldSize * 0.90,
-            (rng() - 0.5) * this.worldSize * 0.90,
-            4.5 + rng() * 11.5,
-            2.0 + rng() * 4.2,
-          ]);
-        }
-
-        const medCount = this.isEarth
-          ? Math.round(craterD * 3)
-          : Math.round(4 + craterD * 9); // up to ~17 medium craters on Moon
-        for (let i = 0; i < medCount; i++) {
-          this.craters.push([
-            (rng() - 0.5) * this.worldSize * 0.85,
-            (rng() - 0.5) * this.worldSize * 0.85,
-            15.0 + rng() * 15.0,
-            6.5 + rng() * 6.5,
-          ]);
-        }
-
-        // Scarce massive craters (Barringer-scale; Moon & Mercury can have 2-3)
-        let massiveMax = 0;
-        if (this.isMoon || this.isMercury) {
-          massiveMax = 2 + (rng() < 0.65 ? 1 : 0);
-        } else if (!this.isEarth) {
-          massiveMax = rng() < 0.62 * Math.min(1.3, craterD + 0.3) ? (rng() < 0.30 ? 2 : 1) : 0;
-        }
-        for (let i = 0; i < massiveMax; i++) {
-          const ang = (i / Math.max(1, massiveMax)) * TAU + rng() * 1.4;
-          const dist = 52 + rng() * 88;
-          const massiveR = 38.0 + rng() * 26.0;
-          this.craters.push([
-            Math.cos(ang) * dist,
-            Math.sin(ang) * dist,
-            massiveR,
-            16.5 + rng() * 11.0,
-          ]);
-        }
-      }
-    }
 
     this._buildSkyAndLighting();
     this._buildTerrain();
+    if (!this.isGas) this._buildInstancedRocks();
     if (!this.isGas) this._buildCaves();
     if (this.isEarth) this._buildEarthTrees();
     if (profile.rings) this._buildSkyRings(profile.rings);
@@ -357,68 +321,37 @@ export class SurfaceWorld {
     this._syncCamera();
   }
 
+  _dirFromXZ(x, z) {
+    const half = this.worldSize * 0.5;
+    const angScale = this.terrainCfg.surfacePatchRadiusRad / half;
+    const dx = x * angScale, dy = 1.0, dz = z * angScale;
+    const len = Math.hypot(dx, dy, dz) || 1.0;
+    return [dx / len, dy / len, dz / len];
+  }
+
+  sampleInfo(x, z) {
+    const [dx, dy, dz] = this._dirFromXZ(x, z);
+    const info = sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0);
+    return {
+      ...info,
+      heightM: info.height * this.terrainCfg.surfaceAmp,
+      dx, dy, dz,
+    };
+  }
+
   sampleHeight(x, z) {
-    if (this.isGas) {
-      // Soft billowing dense cloud deck under the player
-      const c1 = fbm2D(x * 0.018, z * 0.018, this.seed, 3);
-      const c2 = fbm2D(x * 0.055, z * 0.055, this.seed + 71, 2);
-      return (c1 - 0.5) * 9.0 + (c2 - 0.5) * 2.5;
-    }
+    const [dx, dy, dz] = this._dirFromXZ(x, z);
+    return sampleTerrainInfo(this.terrainCfg, dx, dy, dz, 0.0).height * this.terrainCfg.surfaceAmp;
+  }
 
-    let h = 0.0;
-    if (this.isVeryHilly) {
-      // Dramatic rolling/ridged hilly terrain (40% of non-gas planets)
-      const big = fbm2D(x * 0.011, z * 0.011, this.seed, 4);
-      const med = fbm2D(x * 0.028, z * 0.028, this.seed + 131, 3);
-      const ridged = 1.0 - Math.abs(fbm2D(x * 0.022, z * 0.022, this.seed + 257, 3) * 2.0 - 1.0);
-      h = (big - 0.45) * 28.0 + (med - 0.5) * 9.0 + ridged * 12.0;
-    } else {
-      // Gentle mostly-flat rolling plains so mountains and craters truly stand out
-      const plains = (fbm2D(x * 0.008, z * 0.008, this.seed, 4) - 0.48) * 7.5;
-      const fine = (fbm2D(x * 0.045, z * 0.045, this.seed + 221, 2) - 0.5) * 0.9;
-      h = plains + fine;
-    }
-
-    if (this.kind === "oceanic") h -= 0.4;
-
-    // Add scattered towering mountains (seed-decided)
-    for (let i = 0; i < this.mountains.length; i++) {
-      const [mx, mz, mr, mh, orient] = this.mountains[i];
-      const dx = x - mx, dz = z - mz;
-      const dist = Math.hypot(dx, dz);
-      if (dist < mr * 1.45) {
-        const t = dist / mr;
-        const falloff = Math.pow(Math.max(0, 1.0 - t / 1.45), 2.15);
-        const rx = dx * Math.cos(orient) - dz * Math.sin(orient);
-        const rz = dx * Math.sin(orient) + dz * Math.cos(orient);
-        const ridge = 1.0 - Math.abs(fbm2D(rx * 0.035, rz * 0.035, this.seed + 411 + i * 37, 3) * 2.0 - 1.0);
-        h += falloff * mh * (0.68 + 0.48 * ridge);
-      }
-    }
-
-    // Realistic Barringer-style craters: flat bottom bowl, steep terraced wall, raised outer rim
-    for (let i = 0; i < this.craters.length; i++) {
-      const [cx, cz, cr, depth] = this.craters[i];
-      const dx = x - cx, dz = z - cz;
-      const outer = cr * 1.48;
-      if (dx * dx + dz * dz < outer * outer) {
-        const d = Math.hypot(dx, dz);
-        const t = d / cr;
-        if (t < 0.62) {
-          const f = t / 0.62;
-          h -= depth * (1.0 - 0.14 * f * f);
-        } else if (t < 1.0) {
-          const wt = (t - 0.62) / 0.38;
-          const steep = wt * wt * (3 - 2 * wt);
-          h += -depth * 0.86 * (1.0 - steep) + depth * 0.24 * steep;
-        } else {
-          const rt = (t - 1.0) / 0.48;
-          h += depth * 0.24 * Math.pow(Math.max(0, 1.0 - rt), 1.9);
-        }
-      }
-    }
-
-    return h;
+  sampleSlope(x, z) {
+    const eps = 1.6;
+    const hx = this.sampleHeight(x + eps, z) - this.sampleHeight(x - eps, z);
+    const hz = this.sampleHeight(x, z + eps) - this.sampleHeight(x, z - eps);
+    const nx = -hx / (2 * eps);
+    const nz = -hz / (2 * eps);
+    const nLen = Math.hypot(nx, 1.0, nz);
+    return 1.0 - (1.0 / nLen);
   }
 
   _buildSkyAndLighting() {
@@ -428,10 +361,10 @@ export class SurfaceWorld {
       const zenith = new THREE.Color(ac[0] * (this.isGas ? 0.42 : 0.28), ac[1] * (this.isGas ? 0.42 : 0.32), ac[2] * (this.isGas ? 0.48 : 0.44));
 
       this.scene.background = horizon.clone();
-      const fogDensity = this.isGas ? 0.022 : 0.0034;
+      const fogDensity = this.isGas ? 0.022 : 0.0032;
       this.scene.fog = new THREE.FogExp2(horizon.getHex(), fogDensity);
 
-      const skyGeo = new THREE.SphereGeometry(1050, 32, 20);
+      const skyGeo = new THREE.SphereGeometry(1400, 32, 20);
       const skyMat = new THREE.ShaderMaterial({
         uniforms: {
           uZenith: { value: zenith },
@@ -468,7 +401,7 @@ export class SurfaceWorld {
       for (let i = 0; i < starCount; i++) {
         const th = rng() * TAU;
         const ph = Math.acos(2 * rng() - 1);
-        const r = 900;
+        const r = 1200;
         positions[i * 3] = r * Math.sin(ph) * Math.cos(th);
         positions[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * 0.98 + 12;
         positions[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
@@ -483,7 +416,7 @@ export class SurfaceWorld {
       new THREE.SphereGeometry(this.isGas ? 18 : 28, 20, 16),
       new THREE.MeshBasicMaterial({ color: this.kind === "volcanic" ? 0xffd2a6 : 0xfff5dc, fog: this.isGas })
     );
-    sunMesh.position.copy(sunDir).multiplyScalar(820);
+    sunMesh.position.copy(sunDir).multiplyScalar(1050);
     this.scene.add(sunMesh);
 
     const sunLight = new THREE.DirectionalLight(0xfff4e0, this.hasAtmosphere ? 1.45 : 1.9);
@@ -522,12 +455,12 @@ export class SurfaceWorld {
     const tex = new THREE.CanvasTexture(canvas);
     tex.needsUpdate = true;
 
-    const rGeo = new THREE.RingGeometry(420, 820, 128, 1);
+    const rGeo = new THREE.RingGeometry(480, 960, 128, 1);
     const pos = rGeo.attributes.position;
     const uv = rGeo.attributes.uv;
     for (let i = 0; i < pos.count; i++) {
       const dist = Math.hypot(pos.getX(i), pos.getY(i));
-      uv.setXY(i, (dist - 420) / (820 - 420), 0.5);
+      uv.setXY(i, (dist - 480) / (960 - 480), 0.5);
     }
     const rMat = new THREE.MeshBasicMaterial({
       map: tex,
@@ -538,59 +471,64 @@ export class SurfaceWorld {
       fog: false,
     });
     const skyRing = new THREE.Mesh(rGeo, rMat);
-    skyRing.position.set(0, -140, 0);
+    skyRing.position.set(0, -160, 0);
     skyRing.rotation.x = Math.PI * 0.5 - ((rings.tiltDeg || 24) * Math.PI) / 180.0;
     skyRing.rotation.z = 0.25;
     this.scene.add(skyRing);
   }
 
   _buildTerrain() {
+    this.terrainMat = makeDetailedTerrainMaterial(this.isGas, this.kind);
+
+    // Frame-1 instant high-detail local mesh with finite-difference normals + Phase 4 coloring
     const geo = new THREE.PlaneGeometry(this.worldSize, this.worldSize, this.segments, this.segments);
     geo.rotateX(-Math.PI * 0.5);
     const pos = geo.attributes.position;
+    const normals = new Float32Array(pos.count * 3);
     const colors = new Float32Array(pos.count * 3);
+    const eps = 1.6;
 
     for (let i = 0; i < pos.count; i++) {
-      pos.setY(i, this.sampleHeight(pos.getX(i), pos.getZ(i)));
-    }
-    geo.computeVertexNormals();
-    const nrm = geo.attributes.normal;
+      const x = pos.getX(i), z = pos.getZ(i);
+      const info = this.sampleInfo(x, z);
+      const y = info.heightM;
+      pos.setY(i, y);
 
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const slope = 1.0 - Math.max(0.0, nrm.getY(i));
-      const t = Math.min(1, Math.max(0, (y + 10.0) / 56.0));
-      let rgb;
-      if (this.isGas) {
-        rgb = lerpRgb(this.pal[1], this.pal[3], Math.min(1, Math.max(0, (y + 6.0) / 12.0)));
-      } else if (this.kind === "volcanic") {
-        rgb = t < 0.45 ? lerpRgb(this.pal[0], this.pal[1], t / 0.45) : lerpRgb(this.pal[1], this.pal[2], (t - 0.45) / 0.55);
-        const crack = Math.abs(fbm2D(x * 0.045, z * 0.045, this.seed + 411, 3) * 2.0 - 1.0);
-        if (crack < 0.065 + this.lavaF * 0.045 && y < 3.0) rgb = lerpRgb(rgb, this.pal[3], 0.85);
-      } else if (this.kind === "oceanic") {
-        if (y < 0.25) rgb = this.pal[0];
-        else if (slope > 0.28) rgb = lerpRgb([0.36, 0.34, 0.30], this.pal[2], 0.32);
-        else if (t < 0.62) rgb = lerpRgb(this.pal[1], this.pal[2], t / 0.62);
-        else rgb = lerpRgb(this.pal[2], this.pal[3], (t - 0.62) / 0.38);
-      } else {
-        rgb = t < 0.40 ? lerpRgb(this.pal[1], this.pal[2], t / 0.40) : lerpRgb(this.pal[2], this.pal[3], (t - 0.40) / 0.60);
-        if (slope > 0.16) rgb = lerpRgb(rgb, this.pal[0], Math.min(0.68, (slope - 0.16) * 2.2));
-      }
-      colors[i * 3] = rgb[0];
-      colors[i * 3 + 1] = rgb[1];
-      colors[i * 3 + 2] = rgb[2];
+      // Finite-difference normal directly from pure height function (zero mesh seams)
+      const hx = this.sampleHeight(x + eps, z) - this.sampleHeight(x - eps, z);
+      const hz = this.sampleHeight(x, z + eps) - this.sampleHeight(x, z - eps);
+      let nx = -hx / (2 * eps), ny = 1.0, nz = -hz / (2 * eps);
+      const nLen = Math.hypot(nx, ny, nz) || 1.0;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+      normals[i * 3] = nx; normals[i * 3 + 1] = ny; normals[i * 3 + 2] = nz;
+
+      const slope = 1.0 - Math.max(0.0, ny);
+      const rgb = sampleTerrainColor(this.terrainCfg, this.pal, info.dx, info.dy, info.dz, info, slope);
+      colors[i * 3] = rgb[0]; colors[i * 3 + 1] = rgb[1]; colors[i * 3 + 2] = rgb[2];
     }
+    geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    this.scene.add(new THREE.Mesh(geo, this.terrainMat));
 
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: this.isGas ? 1.0 : (this.kind === "ice" ? 0.42 : 0.90),
-      metalness: this.kind === "ice" ? 0.14 : 0.03,
-    });
-    this.scene.add(new THREE.Mesh(geo, mat));
+    // Phase 5: Cube-sphere quadtree LOD extending smoothly around the planet horizon
+    // (centered at (0, -lodRadius - 30, 0) so distant horizon uses Web Worker chunks + skirts)
+    if (!this.isGas) {
+      this.lodRadius = 1100;
+      this.lod = new CubeSphereLOD(this.terrainCfg, this.pal, this.terrainMat, {
+        radius: this.lodRadius,
+        heightScale: this.terrainCfg.surfaceAmp * 1.1,
+        seg: 32,          // 33x33 vertices per chunk
+        maxDepth: 3,
+        splitFactor: 2.2,
+        maxBuildsPerFrame: 4,
+        maxCache: 72,
+      });
+      this.lod.group.position.set(0, -this.lodRadius - 24, 0);
+      this.scene.add(this.lod.group);
+    }
 
     if (this.kind === "oceanic") {
-      const wGeo = new THREE.PlaneGeometry(this.worldSize * 1.1, this.worldSize * 1.1);
+      const wGeo = new THREE.PlaneGeometry(this.worldSize * 1.15, this.worldSize * 1.15);
       wGeo.rotateX(-Math.PI * 0.5);
       const wMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(this.pal[0][0] + 0.04, this.pal[0][1] + 0.10, this.pal[0][2] + 0.18),
@@ -605,7 +543,7 @@ export class SurfaceWorld {
     }
 
     if (this.kind === "volcanic") {
-      const lGeo = new THREE.PlaneGeometry(this.worldSize * 1.1, this.worldSize * 1.1);
+      const lGeo = new THREE.PlaneGeometry(this.worldSize * 1.15, this.worldSize * 1.15);
       lGeo.rotateX(-Math.PI * 0.5);
       const lava = new THREE.Mesh(lGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(...this.pal[3]) }));
       lava.position.y = -6.5;
@@ -613,13 +551,108 @@ export class SurfaceWorld {
     }
   }
 
+  _buildInstancedRocks() {
+    // Phase 3: Seeded grid scatter with GPU instancing, power-law sizing,
+    // matching terrain palette, smooth normals, and soft dark contact shadows.
+    const dens = this.terrainCfg.rockDensity;
+    if (dens <= 0.02) return;
+
+    const rockGeo = makeOrganicRockGeo(1.0, 2, this.seed + 999);
+    const rockRgb = this.kind === "oceanic"
+      ? [0.40, 0.37, 0.33]
+      : lerpRgb(this.pal[0], this.pal[2], 0.42);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(...rockRgb),
+      roughness: this.kind === "ice" ? 0.38 : 0.92,
+      metalness: this.kind === "ice" ? 0.12 : 0.02,
+      flatShading: false, // smooth normals matching terrain style
+    });
+
+    // Soft radial gradient contact shadow texture
+    const sc = document.createElement("canvas");
+    sc.width = 64; sc.height = 64;
+    const sctx = sc.getContext("2d");
+    const grad = sctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0.0, "rgba(0,0,0,0.52)");
+    grad.addColorStop(0.6, "rgba(0,0,0,0.22)");
+    grad.addColorStop(1.0, "rgba(0,0,0,0.0)");
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 64, 64);
+    const shadowTex = new THREE.CanvasTexture(sc);
+    const shadowGeo = new THREE.PlaneGeometry(2.6, 2.6);
+    shadowGeo.rotateX(-Math.PI * 0.5);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
+    const cell = 12.0;
+    const halfCells = 14;
+    const maxRocks = 420;
+    const rocks = new THREE.InstancedMesh(rockGeo, rockMat, maxRocks);
+    const shadows = new THREE.InstancedMesh(shadowGeo, shadowMat, maxRocks);
+    const dummy = new THREE.Object3D();
+    const sDummy = new THREE.Object3D();
+    let placed = 0;
+
+    for (let gz = -halfCells; gz <= halfCells && placed < maxRocks; gz++) {
+      for (let gx = -halfCells; gx <= halfCells && placed < maxRocks; gx++) {
+        if (hash2(gx, gz, this.seed + 301) > dens * 0.52) continue;
+        const jx = (hash2(gx, gz, this.seed + 317) - 0.5) * cell * 0.92;
+        const jz = (hash2(gx, gz, this.seed + 331) - 0.5) * cell * 0.92;
+        const x = gx * cell + jx;
+        const z = gz * cell + jz;
+        if (Math.hypot(x, z) < 5.5) continue;
+
+        const y = this.sampleHeight(x, z);
+        if (this.kind === "oceanic" && y < 0.35) continue;
+        // Skip steep slopes
+        if (this.sampleSlope(x, z) > 0.24) continue;
+
+        // Power-law size distribution (lots of pebbles, few boulders)
+        const u = hash2(gx, gz, this.seed + 353);
+        const size = 0.22 + Math.pow(u, 3.2) * 2.15;
+        const sx = size * (0.85 + hash2(gx, gz, this.seed + 373) * 0.55);
+        const sy = size * (0.55 + hash2(gx, gz, this.seed + 389) * 0.55);
+        const sz = size * (0.85 + hash2(gx, gz, this.seed + 401) * 0.55);
+
+        // Sink ~35% into the ground
+        dummy.position.set(x, y - sy * 0.32, z);
+        dummy.rotation.set(
+          hash2(gx, gz, this.seed + 419) * TAU,
+          hash2(gx, gz, this.seed + 433) * TAU,
+          hash2(gx, gz, this.seed + 449) * TAU
+        );
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        rocks.setMatrixAt(placed, dummy.matrix);
+
+        // Soft contact shadow directly underneath
+        sDummy.position.set(x, y + 0.06, z);
+        sDummy.rotation.set(0, 0, 0);
+        sDummy.scale.set(Math.max(sx, sz) * 0.95, 1.0, Math.max(sx, sz) * 0.95);
+        sDummy.updateMatrix();
+        shadows.setMatrixAt(placed, sDummy.matrix);
+        placed++;
+      }
+    }
+
+    rocks.count = placed;
+    shadows.count = placed;
+    rocks.instanceMatrix.needsUpdate = true;
+    shadows.instanceMatrix.needsUpdate = true;
+    this.scene.add(shadows);
+    this.scene.add(rocks);
+  }
+
   _buildCaves() {
-    // Grounded, organic rock cavern grottoes deeply buried in the terrain
-    // so they never float in mid-air or turn blue on oceanic planets.
     const rng = mulberry32(this.seed + 808);
     let rockRgb;
     if (this.kind === "oceanic") {
-      rockRgb = [0.34, 0.31, 0.27]; // warm granite/stone instead of ocean blue
+      rockRgb = [0.34, 0.31, 0.27];
     } else if (this.kind === "ice") {
       rockRgb = lerpRgb(this.pal[0], this.pal[1], 0.55);
     } else {
@@ -631,19 +664,18 @@ export class SurfaceWorld {
       color: new THREE.Color(...rockRgb),
       roughness: 0.96,
       metalness: 0.02,
-      flatShading: true,
+      flatShading: false,
     });
     const innerMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(...rockDarkRgb),
       roughness: 1.0,
       metalness: 0.0,
-      flatShading: true,
+      flatShading: false,
     });
     const shadowMat = new THREE.MeshBasicMaterial({ color: 0x050608 });
 
     const count = 2 + (rng() < 0.5 ? 1 : 0);
     for (let i = 0; i < count; i++) {
-      // Pick a reasonably flat-ish spot around the player so the grotto sits naturally on the ground
       let cx = 0, cz = 0, cy = 0, bestSlope = Infinity;
       for (let attempt = 0; attempt < 18; attempt++) {
         const ang = (i / count) * TAU + rng() * 1.1;
@@ -652,9 +684,7 @@ export class SurfaceWorld {
         const tz = Math.sin(ang) * dist;
         const ty = this.sampleHeight(tx, tz);
         if (this.kind === "oceanic" && ty < 1.2) continue;
-        const sx = Math.abs(this.sampleHeight(tx + 7, tz) - this.sampleHeight(tx - 7, tz));
-        const sz = Math.abs(this.sampleHeight(tx, tz + 7) - this.sampleHeight(tx, tz - 7));
-        const slope = sx + sz;
+        const slope = this.sampleSlope(tx, tz);
         if (slope < bestSlope) {
           bestSlope = slope;
           cx = tx; cz = tz; cy = ty;
@@ -669,7 +699,6 @@ export class SurfaceWorld {
       g.position.set(cx, cy, cz);
       g.rotation.y = yaw;
 
-      // Helper to convert local (lx, lz) into world ground height delta relative to cy
       const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
       const localGround = (lx, lz) => {
         const wx = cx + lx * cosY + lz * sinY;
@@ -677,19 +706,16 @@ export class SurfaceWorld {
         return this.sampleHeight(wx, wz) - cy;
       };
 
-      // Massive organic rocky back hill forming the solid cavern mass (buried deep)
-      const backH = localGround(0, -10.5);
       const backRock = new THREE.Mesh(
-        makeOrganicRockGeo(10.5, 1, this.seed + i * 71 + 1, 1.35, 0.92, 1.05),
+        makeOrganicRockGeo(10.5, 2, this.seed + i * 71 + 1, 1.35, 0.92, 1.05),
         rockMat
       );
-      backRock.position.set(0, backH + 2.2, -10.8);
+      backRock.position.set(0, localGround(0, -10.5) + 2.2, -10.8);
       g.add(backRock);
 
-      // Left & right thick flanking stone pillars deeply sunk into the slope
       const leftH = localGround(-6.2, -2.5);
       const leftPillar = new THREE.Mesh(
-        makeOrganicRockGeo(5.8, 1, this.seed + i * 71 + 2, 0.92, 1.12, 1.35),
+        makeOrganicRockGeo(5.8, 2, this.seed + i * 71 + 2, 0.92, 1.12, 1.35),
         rockMat
       );
       leftPillar.position.set(-6.2, leftH + 1.8, -2.8);
@@ -697,42 +723,37 @@ export class SurfaceWorld {
 
       const rightH = localGround(6.2, -2.5);
       const rightPillar = new THREE.Mesh(
-        makeOrganicRockGeo(5.8, 1, this.seed + i * 71 + 3, 0.92, 1.12, 1.35),
+        makeOrganicRockGeo(5.8, 2, this.seed + i * 71 + 3, 0.92, 1.12, 1.35),
         rockMat
       );
       rightPillar.position.set(6.2, rightH + 1.8, -2.8);
       g.add(rightPillar);
 
-      // Heavy overhanging stone lintel bridging both pillars into a natural arch
-      const archY = Math.max(leftH, rightH) + 6.4;
       const roof = new THREE.Mesh(
-        makeOrganicRockGeo(6.8, 1, this.seed + i * 71 + 4, 1.55, 0.56, 1.25),
+        makeOrganicRockGeo(6.8, 2, this.seed + i * 71 + 4, 1.55, 0.56, 1.25),
         rockMat
       );
-      roof.position.set(0, archY, -4.6);
+      roof.position.set(0, Math.max(leftH, rightH) + 6.4, -4.6);
       g.add(roof);
 
-      // Secondary rocky shoulder mounds wrapping around the sides for seamless blending
       const sideL = new THREE.Mesh(
-        makeOrganicRockGeo(6.0, 1, this.seed + i * 71 + 5, 1.1, 0.65, 1.2),
+        makeOrganicRockGeo(6.0, 2, this.seed + i * 71 + 5, 1.1, 0.65, 1.2),
         innerMat
       );
       sideL.position.set(-9.5, localGround(-9.5, -6.5) + 0.4, -6.5);
       g.add(sideL);
 
       const sideR = new THREE.Mesh(
-        makeOrganicRockGeo(6.0, 1, this.seed + i * 71 + 6, 1.1, 0.65, 1.2),
+        makeOrganicRockGeo(6.0, 2, this.seed + i * 71 + 6, 1.1, 0.65, 1.2),
         innerMat
       );
       sideR.position.set(9.5, localGround(9.5, -6.5) + 0.4, -6.5);
       g.add(sideR);
 
-      // Deep dark recessed cave interior backdrop (you can walk right up under the arch)
       const backDark = new THREE.Mesh(new THREE.CircleGeometry(5.6, 14), shadowMat);
       backDark.position.set(0, Math.min(leftH, rightH) + 2.4, -7.8);
       g.add(backDark);
 
-      // Darkened stone entry floor apron embedded flush with terrain
       const floorGeo = new THREE.PlaneGeometry(11.0, 11.0);
       floorGeo.rotateX(-Math.PI * 0.5);
       const floor = new THREE.Mesh(floorGeo, innerMat);
@@ -744,7 +765,6 @@ export class SurfaceWorld {
   }
 
   _buildEarthTrees() {
-    // Trees EXCLUSIVE to Earth (never generated on any other planet)
     const rng = mulberry32(303399);
     const maxTrees = 180;
     const trunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 2.8, 6);
@@ -765,7 +785,6 @@ export class SurfaceWorld {
       const z = (rng() - 0.5) * this.worldSize * 0.86;
       if (Math.hypot(x, z) < 9.0) continue;
 
-      // Keep trees clear of cave grottoes
       let inCave = false;
       for (const [cx, cz, cr] of this.caveZones) {
         if (Math.hypot(x - cx, z - cz) < cr + 2.5) {
@@ -776,7 +795,8 @@ export class SurfaceWorld {
       if (inCave) continue;
 
       const y = this.sampleHeight(x, z);
-      if (y < 0.7 || y > 26.0) continue; // keep out of water & off snowy peaks
+      if (y < 0.7 || y > 26.0) continue;
+      if (this.sampleSlope(x, z) > 0.28) continue;
       const sc = 0.75 + rng() * 0.85;
       dummy.position.set(x, y - 0.15, z);
       dummy.rotation.set(0, rng() * TAU, 0);
@@ -846,6 +866,16 @@ export class SurfaceWorld {
     }
 
     this._syncCamera();
+
+    // Update Phase 5 Cube-Sphere Quadtree LOD around the camera
+    if (this.lod) {
+      const localCam = {
+        x: this.pos.x - this.lod.group.position.x,
+        y: this.pos.y - this.lod.group.position.y,
+        z: this.pos.z - this.lod.group.position.z,
+      };
+      this.lod.update(localCam);
+    }
   }
 
   resize(w, h) {
@@ -854,6 +884,10 @@ export class SurfaceWorld {
   }
 
   dispose() {
+    if (this.lod) {
+      this.lod.dispose();
+      this.lod = null;
+    }
     this.scene.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

@@ -7,6 +7,7 @@
  */
 
 import * as THREE from "three";
+import { createTerrainConfig, sampleTerrainHeight } from "./terrain_core.js";
 
 const TAU = Math.PI * 2.0;
 
@@ -79,13 +80,9 @@ function rampPalette(pal, t) {
 // Shared terrain heightfield (reusable for future 3D landing & ground walking)
 // ---------------------------------------------------------------------------
 export function samplePlanetHeight(profile, nx, ny, nz) {
-  const amp = profile.terrainAmp || 0.0;
-  if (amp <= 0.0) return 0.0;
-  const seed = profile.seedInt >>> 0;
-  const freq = profile.terrainFreq || 3.4;
-  const n = fbm3D(nx * freq, ny * freq, nz * freq, seed, 3);
-  const ridge = 1.0 - Math.abs(n * 2.0 - 1.0);
-  return (n - 0.5) * amp * 1.6 + ridge * amp * (profile.ridgeFactor || 0.4) * 0.5;
+  if (!profile || (profile.terrainAmp || 0.0) <= 0.0) return 0.0;
+  if (!profile._terrainCfg) profile._terrainCfg = createTerrainConfig(profile);
+  return sampleTerrainHeight(profile._terrainCfg, nx, ny, nz) * profile._terrainCfg.orbitAmp;
 }
 
 // ---------------------------------------------------------------------------
