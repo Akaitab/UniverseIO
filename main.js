@@ -2026,7 +2026,7 @@ export class UniverseSandbox {
       if (pos) {
         const d = vDist(pos, this.rig.positionAbs);
         const rad = this.trackedTarget.radiusKm || 6371 * gen.DISPLAY_RADIUS_SCALE;
-        if (d < Math.max(rad * 18.0, 2.5e6)) return this.trackedTarget;
+        if (d < Math.max(rad * 32.0, 5.0e6)) return this.trackedTarget;
       }
     }
     if (this.scaleMode === 1 || this.scaleMode === 2) {
@@ -2037,7 +2037,7 @@ export class UniverseSandbox {
           if (!SOL_SURFACE_PROFILES[k]) continue;
           const [p, r] = this._solarBodyAbsRadius(k);
           const d = vDist(p, camAbs);
-          if (d < Math.max(r * 14.0, 1.8e6) && d < bestD) {
+          if (d < Math.max(r * 28.0, 4.5e6) && d < bestD) {
             bestD = d;
             best = {
               kind: "body",
@@ -2054,7 +2054,7 @@ export class UniverseSandbox {
         if (!v.local || v.system.isSol) continue;
         for (const [idx, rec, bAbs, r] of v.local.pickables()) {
           const d = vDist(bAbs, camAbs);
-          if (d < Math.max(r * 14.0, 1.8e6) && d < bestD) {
+          if (d < Math.max(r * 28.0, 4.5e6) && d < bestD) {
             bestD = d;
             best = {
               kind: "proc_planet",

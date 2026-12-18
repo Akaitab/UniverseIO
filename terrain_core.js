@@ -1,20 +1,29 @@
 /**
  * terrain_core.js — Pure deterministic 3D sphere terrain engine for STELLAR ATLAS.
  *
+ * Upgraded to fix:
+ * (A) Realistic Mountain Ranges:
+ *   - Wavelength-tied amplitudes: amp = wavelength * slopeFactor
+ *   - Smooth-abs rounded ridged crests (sqrt(n^2 + 0.02)), power ~1.3, weight cap 0.8
+ *   - Analytic-derivative 3D gradient noise (iq-style) with fake erosion
+ *   - Smooth slope limiter (tanh soft knee, default ~35°, local patches up to 55°)
+ *   - Region-masked ranges (mask^1.5 * ridged) with large isotropic domain warp
+ *   - Concave talus skirts via smooth-max so mountains flare smoothly into plains
+ *   - Strictly isotropic 3D noise sampling (zero axis stretching)
+ * (B) Realistic Mars-Style Simple & Complex Craters:
+ *   - Simple (small): deep bowl (~0.2 * diameter), parabolic floor, sharp rim
+ *   - Complex (large): shallower (~0.05-0.1 * diameter), wide flat floor (~0.55*R),
+ *     terraced slumped walls (3-5 steps) + scalloped slump scars, central peak
+ *     with ridged rock texture, fading ejecta blanket with radial rays
+ *   - Irregular outlines (angular noise + mild polygonal shape on large craters)
+ *   - Seeded age (old = shallower/softer/infilled, young = sharp/terraced)
+ *   - Big craters processed first so small ones superimpose cleanly onto them
+ *   - Smooth-min floors & smooth-max rims (never plain add)
+ *
  * RULES:
  * - Pure deterministic: height = f(config, nx, ny, nz). Zero Math.random().
- * - Shared by orbit view (exotics.js), ground walking (surface_mode.js),
- *   and the cube-sphere quadtree LOD worker (cube_sphere_lod.js).
- * - All tunables live inside the single config object from createTerrainConfig().
- *
- * Includes:
- * - Phase 1: 3D fBm, weighted ridged noise, billow noise, domain warping,
- *            smoothstep region masks, fake derivative erosion, fine plains detail.
- * - Phase 2: Multi-scale 3x3x3 seeded grid craters with power-law sizes,
- *            flat-floor bowl, rim ring, d^-3 ejecta, central peak (large),
- *            age softening, and smooth overlap blending.
- * - Phase 4: Deterministic height/slope/crater/patch coloring + fake AO.
- * - Phase 5: Optional `vertexSpacing` octave clamping to eliminate shimmering.
+ * - One shared height function across orbit view, ground mesh, and LOD worker.
+ * - All tunables centralized in createTerrainConfig(profile).
  */
 
 function mulberry32(seed) {
@@ -32,21 +41,24 @@ function clamp01(t) {
   return t < 0 ? 0 : (t > 1 ? 1 : t);
 }
 
+function fract(x) {
+  return x - Math.floor(x);
+}
+
 function smoothstep(edge0, edge1, x) {
   const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
   return t * t * (3 - 2 * t);
 }
 
-function lerpRgb(a, b, t) {
-  const k = clamp01(t);
-  return [
-    a[0] + (b[0] - a[0]) * k,
-    a[1] + (b[1] - a[1]) * k,
-    a[2] + (b[2] - a[2]) * k,
-  ];
+function lerp(a, b, t) {
+  return a + (b - a) * t;
 }
 
-// Smooth minimum / maximum blend for natural overlapping craters
+function lerpRgb(a, b, t) {
+  const k = clamp01(t);
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+}
+
 function smin(a, b, k) {
   const h = clamp01(0.5 + 0.5 * (b - a) / Math.max(1e-6, k));
   return b * (1.0 - h) + a * h - k * h * (1.0 - h);
@@ -68,21 +80,44 @@ function hash3Unit(ix, iy, iz, seed) {
   return hash3U32(ix, iy, iz, seed) / 4294967296.0;
 }
 
-function hash3Signed(ix, iy, iz, seed) {
-  return (hash3U32(ix, iy, iz, seed) / 2147483648.0) - 1.0;
+function hash1Unit(i, seed) {
+  let h = (i * 374761393 + seed * 1274126177) | 0;
+  h = (h ^ (h >>> 13)) | 0;
+  h = Math.imul(h, 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296.0;
+}
+
+// 1D periodic angular noise for crater outline irregularity, rim variation, and ejecta rays
+function angleNoise(angle, freq, seed) {
+  const x = ((angle / (Math.PI * 2.0)) % 1.0 + 1.0) % 1.0 * freq;
+  const i0 = Math.floor(x);
+  const f = x - i0;
+  const u = f * f * (3.0 - 2.0 * f);
+  const a = hash1Unit(i0 % Math.max(1, Math.round(freq)), seed) * 2.0 - 1.0;
+  const b = hash1Unit((i0 + 1) % Math.max(1, Math.round(freq)), seed) * 2.0 - 1.0;
+  return a + (b - a) * u;
+}
+
+// Deterministic pseudo-random unit gradient vector for iq-style 3D gradient noise
+const GRADS = [
+  [1, 1, 0], [-1, 1, 0], [1, -1, 0], [-1, -1, 0],
+  [1, 0, 1], [-1, 0, 1], [1, 0, -1], [-1, 0, -1],
+  [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1],
+  [1, 1, 0], [-1, 1, 0], [0, -1, 1], [0, -1, -1],
+];
+
+function gradDot(ix, iy, iz, fx, fy, fz, seed) {
+  const g = GRADS[hash3U32(ix, iy, iz, seed) & 15];
+  return [g[0] * fx + g[1] * fy + g[2] * fz, g[0], g[1], g[2]];
 }
 
 /**
- * 3D trilinear value noise with exact analytical derivatives.
- * Returns [value in [-1, 1], dVal/dx, dVal/dy, dVal/dz].
+ * Analytic-derivative 3D gradient noise (iq-style).
+ * Strictly isotropic in (x, y, z). Returns [val (~[-1,1]), dv/dx, dv/dy, dv/dz].
  */
-export function valueNoise3DWithDeriv(x, y, z, seed) {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fy = y - iy;
-  const fz = z - iz;
+export function gradNoise3DWithDeriv(x, y, z, seed) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
 
   const ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
   const uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
@@ -91,40 +126,50 @@ export function valueNoise3DWithDeriv(x, y, z, seed) {
   const duy = 30.0 * fy * fy * (fy * (fy - 2.0) + 1.0);
   const duz = 30.0 * fz * fz * (fz * (fz - 2.0) + 1.0);
 
-  const a = hash3Signed(ix, iy, iz, seed);
-  const b = hash3Signed(ix + 1, iy, iz, seed);
-  const c = hash3Signed(ix, iy + 1, iz, seed);
-  const d = hash3Signed(ix + 1, iy + 1, iz, seed);
-  const e = hash3Signed(ix, iy, iz + 1, seed);
-  const f = hash3Signed(ix + 1, iy, iz + 1, seed);
-  const g = hash3Signed(ix, iy + 1, iz + 1, seed);
-  const h = hash3Signed(ix + 1, iy + 1, iz + 1, seed);
+  const [va, gax, gay, gaz] = gradDot(ix, iy, iz, fx, fy, fz, seed);
+  const [vb, gbx, gby, gbz] = gradDot(ix + 1, iy, iz, fx - 1, fy, fz, seed);
+  const [vc, gcx, gcy, gcz] = gradDot(ix, iy + 1, iz, fx, fy - 1, fz, seed);
+  const [vd, gdx, gdy, gdz] = gradDot(ix + 1, iy + 1, iz, fx - 1, fy - 1, fz, seed);
+  const [ve, gex, gey, gez] = gradDot(ix, iy, iz + 1, fx, fy, fz - 1, seed);
+  const [vf, gfx, gfy, gfz] = gradDot(ix + 1, iy, iz + 1, fx - 1, fy, fz - 1, seed);
+  const [vg, ggx, ggy, ggz] = gradDot(ix, iy + 1, iz + 1, fx, fy - 1, fz - 1, seed);
+  const [vh, ghx, ghy, ghz] = gradDot(ix + 1, iy + 1, iz + 1, fx - 1, fy - 1, fz - 1, seed);
 
-  const k0 = a;
-  const k1 = b - a;
-  const k2 = c - a;
-  const k3 = e - a;
-  const k4 = a - b - c + d;
-  const k5 = a - c - e + g;
-  const k6 = a - b - e + f;
-  const k7 = -a + b + c - d + e - f - g + h;
+  const k0 = va;
+  const k1 = vb - va;
+  const k2 = vc - va;
+  const k3 = ve - va;
+  const k4 = va - vb - vc + vd;
+  const k5 = va - vc - ve + vg;
+  const k6 = va - vb - ve + vf;
+  const k7 = -va + vb + vc - vd + ve - vf - vg + vh;
 
   const val = k0 + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz;
-  const dx = dux * (k1 + k4 * uy + k6 * uz + k7 * uy * uz);
-  const dy = duy * (k2 + k5 * uz + k4 * ux + k7 * uz * ux);
-  const dz = duz * (k3 + k6 * ux + k5 * uy + k7 * ux * uy);
+
+  const gx = gax + (gbx - gax) * ux + (gcx - gax) * uy + (gex - gax) * uz +
+    (gax - gbx - gcx + gdx) * ux * uy + (gax - gcx - gex + ggx) * uy * uz +
+    (gax - gbx - gex + gfx) * uz * ux + (-gax + gbx + gcx - gdx + gex - gfx - ggx + ghx) * ux * uy * uz;
+  const gy = gay + (gby - gay) * ux + (gcy - gay) * uy + (gey - gay) * uz +
+    (gay - gby - gcy + gdy) * ux * uy + (gay - gcy - gey + ggy) * uy * uz +
+    (gay - gby - gey + gfy) * uz * ux + (-gay + gby + gcy - gdy + gey - gfy - ggy + ghy) * ux * uy * uz;
+  const gz = gaz + (gbz - gaz) * ux + (gcz - gaz) * uy + (gez - gaz) * uz +
+    (gaz - gbz - gcz + gdz) * ux * uy + (gaz - gcz - gez + ggz) * uy * uz +
+    (gaz - gbz - gez + gfz) * uz * ux + (-gaz + gbz + gcz - gdz + gez - gfz - ggz + ghz) * ux * uy * uz;
+
+  const dx = gx + dux * (k1 + k4 * uy + k6 * uz + k7 * uy * uz);
+  const dy = gy + duy * (k2 + k5 * uz + k4 * ux + k7 * uz * ux);
+  const dz = gz + duz * (k3 + k6 * ux + k5 * uy + k7 * ux * uy);
 
   return [val, dx, dy, dz];
 }
 
+// Keep export alias for backward compatibility
+export const valueNoise3DWithDeriv = gradNoise3DWithDeriv;
+
 export function fbm3DSigned(x, y, z, seed, octaves = 4, lacunarity = 2.0, gain = 0.5) {
-  let sum = 0.0;
-  let amp = 0.5;
-  let freq = 1.0;
-  let norm = 0.0;
+  let sum = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
   for (let i = 0; i < octaves; i++) {
-    const [v] = valueNoise3DWithDeriv(x * freq, y * freq, z * freq, seed + i * 1013);
-    sum += v * amp;
+    sum += gradNoise3DWithDeriv(x * freq, y * freq, z * freq, seed + i * 1013)[0] * amp;
     norm += amp;
     freq *= lacunarity;
     amp *= gain;
@@ -145,8 +190,6 @@ export function createTerrainConfig(profile) {
   const isMercury = Boolean(profile.name === "Mercury" && seed === 1011);
   const rng = mulberry32(seed + 7777);
 
-  // Deterministic terrain archetype so every planet has distinct personality
-  // (not every world has mountains!)
   const archRoll = rng();
   let archetype = "rolling_hills";
   if (isGas) {
@@ -158,15 +201,14 @@ export function createTerrainConfig(profile) {
   } else if (kind === "ice") {
     archetype = "glacial_ridges";
   } else {
-    if (archRoll < 0.20) archetype = "flat_plains";
-    else if (archRoll < 0.45) archetype = "cratered_plains";
-    else if (archRoll < 0.75) archetype = "rolling_hills";
+    if (archRoll < 0.22) archetype = "flat_plains";
+    else if (archRoll < 0.48) archetype = "cratered_plains";
+    else if (archRoll < 0.78) archetype = "rolling_hills";
     else archetype = "mountainous";
   }
 
   const isVeryHilly = archetype === "rolling_hills" || archetype === "mountainous" || archetype === "glacial_ridges";
 
-  // Base crater density (Moon, Mercury, and cratered_plains are packed with small/medium/big craters)
   let craterDensity = 0.0;
   if (!isGas) {
     if (isMoon) craterDensity = 1.0;
@@ -175,62 +217,22 @@ export function createTerrainConfig(profile) {
     else if (archetype === "cratered_plains") craterDensity = 0.85 + rng() * 0.15;
     else if (archetype === "flat_plains") craterDensity = 0.25 + rng() * 0.45;
     else if (archetype === "glacial_ridges") craterDensity = 0.18 + rng() * 0.30;
-    else {
-      const base = profile.craterDensity ?? 0.45;
-      craterDensity = clamp01(Math.max(base, 0.28 + rng() * 0.62));
-    }
+    else craterDensity = clamp01(Math.max(profile.craterDensity ?? 0.45, 0.28 + rng() * 0.62));
   }
 
-  // Per-archetype amplitude & mask shaping
-  let surfaceAmp = 72.0;
-  let plainsAmp = 0.08;
-  let highlandAmp = 0.26;
-  let mountainAmp = 0.0;
-  let highlandEdge0 = -0.15, highlandEdge1 = 0.18;
-  let mountainEdge0 = 0.95, mountainEdge1 = 1.20; // disabled by default unless mountainous!
+  // PART A.1: Slope factors tied to wavelength (amp = wavelength * slopeFactor)
+  const plainsSlopeFactor = 0.012 + rng() * 0.014;   // 0.01 - 0.03
+  const hillSlopeFactor = 0.06 + rng() * 0.07;       // 0.05 - 0.15
+  let mountainSlopeFactor = 0.0;
+  if (archetype === "mountainous") mountainSlopeFactor = 0.20 + rng() * 0.08;      // broad natural alpine ranges
+  else if (archetype === "oceanic_mixed") mountainSlopeFactor = 0.18 + rng() * 0.06;
+  else if (archetype === "glacial_ridges") mountainSlopeFactor = 0.19 + rng() * 0.06;
 
-  if (archetype === "gas_storm") {
-    surfaceAmp = 34.0; // bold billowing cloud canyons & storm swells
-  } else if (archetype === "flat_plains") {
-    surfaceAmp = 44.0;
-    plainsAmp = 0.09;
-    highlandAmp = 0.06;
-    mountainAmp = 0.0;
-  } else if (archetype === "cratered_plains") {
-    surfaceAmp = 64.0;
-    plainsAmp = 0.08;
-    highlandAmp = 0.14;
-    mountainAmp = 0.0; // NO mountains on Moon / Mercury / cratered worlds — pure craters!
-    highlandEdge0 = -0.20; highlandEdge1 = 0.25;
-  } else if (archetype === "rolling_hills") {
-    surfaceAmp = 82.0;
-    plainsAmp = 0.12;
-    highlandAmp = 0.48;
-    mountainAmp = 0.0; // soft rolling billow hills & craters, no jagged peaks
-    highlandEdge0 = -0.35; highlandEdge1 = 0.05;
-  } else if (archetype === "glacial_ridges") {
-    surfaceAmp = 96.0;
-    plainsAmp = 0.10;
-    highlandAmp = 0.38;
-    mountainAmp = 0.92;
-    highlandEdge0 = -0.28; highlandEdge1 = 0.08;
-    mountainEdge0 = -0.02; mountainEdge1 = 0.26;
-  } else if (archetype === "oceanic_mixed") {
-    surfaceAmp = 92.0;
-    plainsAmp = 0.09;
-    highlandAmp = 0.34;
-    mountainAmp = 1.05;
-    highlandEdge0 = -0.18; highlandEdge1 = 0.12;
-    mountainEdge0 = 0.04; mountainEdge1 = 0.28;
-  } else {
-    // mountainous
-    surfaceAmp = 126.0;
-    plainsAmp = 0.12;
-    highlandAmp = 0.48;
-    mountainAmp = 1.25;
-    highlandEdge0 = -0.32; highlandEdge1 = 0.02;
-    mountainEdge0 = -0.06; mountainEdge1 = 0.20;
-  }
+  // Spatial scale: angular radius (radians) mapped across the 420m walking patch
+  const surfacePatchRadiusRad = isGas ? 0.30 : 0.48;
+  // Convert normalized sphere-radian height to meters cleanly so slopes match 1-to-1!
+  // 1 radian on the walking patch = (worldSize/2) / surfacePatchRadiusRad = 210 / 0.48 = 437.5 m
+  const metersPerRad = isGas ? 160.0 : (210.0 / surfacePatchRadiusRad);
 
   return {
     seed,
@@ -243,202 +245,248 @@ export function createTerrainConfig(profile) {
     isVeryHilly,
 
     // Orbit displacement scale (normalized fraction of planet radius)
-    orbitAmp: isGas ? 0.0 : (profile.terrainAmp ?? (kind === "oceanic" ? 0.026 : 0.036)),
-    // Ground-view vertical scale in meters when walking on the surface
-    surfaceAmp,
-    // Angular radius (radians on unit sphere) mapped across walking patch
-    surfacePatchRadiusRad: isGas ? 0.32 : 0.62,
+    orbitAmp: isGas ? 0.0 : (profile.terrainAmp ?? (kind === "oceanic" ? 0.025 : 0.035)),
+    // Physical horizontal-to-vertical ratio in meters (keeps peak height 10-30% of base width!)
+    metersPerRad,
+    surfaceAmp: isGas ? 26.0 : metersPerRad,
+    surfacePatchRadiusRad,
 
-    // Phase 1: Fractal noise & layers
+    // PART A.1: Wavelength-tied slope factors
     lacunarity: 2.0,
     gain: 0.5,
-    warpFreq: 1.85 + rng() * 0.85,
-    warpAmp: isGas ? 0.42 : (0.36 + rng() * 0.14),
+    plainsSlopeFactor,
+    hillSlopeFactor,
+    mountainSlopeFactor,
 
-    // Region masks tuned to signed fBm distribution (~[-0.45, +0.45])
-    maskFreq: 2.2 + rng() * 0.8,
-    highlandEdge0,
-    highlandEdge1,
-    mountainEdge0,
-    mountainEdge1,
+    // PART A.2: Smooth-abs rounded ridged parameters
+    ridgeSmoothEps: 0.02, // sqrt(n*n + 0.02)
+    ridgePower: 1.3,
+    ridgeWeightCap: 0.8,
 
-    plainsFreq: 4.0 + rng() * 1.4,
-    billowFreq: 3.4 + rng() * 1.2,
-    ridgeFreq: kind === "ice" ? (5.2 + rng() * 1.8) : (4.2 + rng() * 1.6),
-    detailFreq: 18.0 + rng() * 6.0,
+    // PART A.3: Analytic derivative fake erosion
+    erosionK: 0.90 + rng() * 0.50,
 
-    plainsAmp,
-    plainsDetailAmp: archetype === "flat_plains" ? 0.055 : 0.04,
-    highlandAmp,
-    mountainAmp,
+    // PART A.4: Smooth slope limiter (default ~35°, local patches up to 55°)
+    maxSlopeDeg: 35.0,
+    localCliffDeg: 55.0,
+    slopeLimitSoftness: 0.45,
 
-    billowOctaves: 4,
-    ridgeOctaves: 5,
-    detailOctaves: 3,
+    // PART A.5: Range frequencies & large isotropic domain warp (~0.5 of mountain wavelength)
+    plainsFreq: 4.5 + rng() * 1.2,
+    hillFreq: 3.8 + rng() * 1.0,
+    mountainFreq: 3.2 + rng() * 0.8,
+    detailFreq: 20.0,
+    maskFreq: 2.0 + rng() * 0.5,
+    warpAmp: isGas ? 0.40 : (0.50 / (3.2 + 0.4)), // ~0.5 of mountain wavelength!
+    warpFreq: 1.8,
 
-    erosionK: 0.70 + rng() * 0.60,
-    // Oceanic worlds (like Earth) sit so continents & coasts both show nicely
-    baseOffset: kind === "oceanic" ? -0.08 : 0.0,
+    highlandEdge0: archetype === "flat_plains" ? 0.15 : -0.22,
+    highlandEdge1: archetype === "flat_plains" ? 0.45 : 0.16,
+    mountainEdge0: archetype === "oceanic_mixed" ? 0.0 : -0.08,
+    mountainEdge1: archetype === "oceanic_mixed" ? 0.30 : 0.28,
 
-    // Phase 2: Multi-scale 3x3x3 grid craters (dimensionless on unit sphere)
+    // PART A.6: Talus skirt apron blend width (in radians)
+    talusBlend: 0.065,
+
+    plainsOctaves: 3,
+    hillOctaves: 4,
+    mountainOctaves: 5,
+    detailOctaves: 2,
+
+    // Sea-level offset in radians (Earth: balanced green continents + blue oceans)
+    baseOffset: kind === "oceanic" ? -0.012 : 0.0,
+
+    // PART B: Realistic Mars-style simple & complex craters (BIG craters first!)
     craterDensity,
-    craterBlendK: 0.05,
-    craterDepthRatioMin: archetype === "cratered_plains" ? 0.14 : 0.12,
-    craterDepthRatioMax: archetype === "cratered_plains" ? 0.22 : 0.20,
-    craterHeightScale: archetype === "cratered_plains" ? 8.2 : 6.8,
-    craterRimWidth: 0.15,
-    craterEjectaFactor: 0.40,
-    craterPeakWidth: 0.12,
-    craterLargeThreshold: 0.075,
+    craterBlendK: 0.012,
+    craterTransitionRadius: 0.048, // ~25% up size range -> simple vs complex
     craterScales: isGas ? [] : [
-      // Large basins / massive Barringer-style craters
-      { gridFreq: 3.0,  spawnProb: craterDensity * 0.58, minRadFrac: 0.26, maxRadFrac: 0.52, seedOff: 3101 },
-      // Medium craters
-      { gridFreq: 7.5,  spawnProb: craterDensity * 0.75, minRadFrac: 0.24, maxRadFrac: 0.48, seedOff: 4201 },
-      // Small dense craters (lots on Moon, Mercury & cratered_plains)
-      { gridFreq: 16.0, spawnProb: craterDensity * 0.90, minRadFrac: 0.22, maxRadFrac: 0.44, seedOff: 5301 },
+      // Processed BIG FIRST so smaller craters naturally cut into old crater floors & rims!
+      { gridFreq: 3.2,  spawnProb: craterDensity * 0.55, minRadFrac: 0.26, maxRadFrac: 0.48, seedOff: 3101 },
+      { gridFreq: 7.5,  spawnProb: craterDensity * 0.72, minRadFrac: 0.24, maxRadFrac: 0.44, seedOff: 4201 },
+      { gridFreq: 16.0, spawnProb: craterDensity * 0.88, minRadFrac: 0.22, maxRadFrac: 0.42, seedOff: 5301 },
     ],
 
-    // Phase 3: Rock instancing density per terrain type
-    rockDensity: isGas ? 0.0 : (kind === "oceanic" ? 0.42 : (kind === "ice" ? 0.62 : 0.90)),
+    // Phase 3: Instanced rocks
+    rockDensity: isGas ? 0.0 : (kind === "oceanic" ? 0.42 : (kind === "ice" ? 0.60 : 0.90)),
 
-    // Phase 4: Color variation patch frequency & AO strength
-    colorPatchFreq: 2.2 + rng() * 1.4,
-    aoStrength: 0.42,
+    // Phase 4: Coloring & AO
+    colorPatchFreq: 2.5 + rng() * 1.2,
+    aoStrength: 0.44,
     dustColorBlend: 0.18,
   };
 }
 
 /**
- * Evaluate Phase 2 multi-scale 3x3x3 grid craters on the unit sphere.
- * Returns { delta, floorMask, rimMask }.
- * Optional `minRadius` skips crater grids smaller than vertex spacing (Phase 5 LOD).
+ * PART B: Realistic Mars-style craters (simple bowl vs complex terraced + central peak).
+ * Processed BIG -> SMALL so smaller craters cut naturally into older larger ones.
+ * Uses smooth-min for floors and smooth-max for rims.
  */
 export function sampleCraters3D(cfg, dx, dy, dz, minRadius = 0.0) {
   if (!cfg.craterScales || cfg.craterScales.length === 0 || cfg.craterDensity <= 0.001) {
-    return { delta: 0.0, floorMask: 0.0, rimMask: 0.0 };
+    return { delta: 0.0, floorMask: 0.0, rimMask: 0.0, wallMask: 0.0, ejectaRayMask: 0.0, floorEdgeAO: 0.0 };
   }
 
-  let bowlAccum = 0.0;
+  let floorAccum = 0.0;
   let rimAccum = 0.0;
   let ejectaAccum = 0.0;
   let floorMask = 0.0;
   let rimMask = 0.0;
+  let wallMask = 0.0;
+  let ejectaRayMask = 0.0;
+  let floorEdgeAO = 0.0;
 
+  // Big craters processed first (s = 0 -> 1 -> 2)
   for (let s = 0; s < cfg.craterScales.length; s++) {
     const sc = cfg.craterScales[s];
     const cellSize = 1.0 / sc.gridFreq;
-    if (cellSize * sc.maxRadFrac < minRadius * 1.15) continue;
-    if (sc.spawnProb <= 0.005) continue;
+    if (cellSize * sc.maxRadFrac < minRadius * 1.15 || sc.spawnProb <= 0.005) continue;
 
-    const gx = dx * sc.gridFreq;
-    const gy = dy * sc.gridFreq;
-    const gz = dz * sc.gridFreq;
-    const ix0 = Math.floor(gx);
-    const iy0 = Math.floor(gy);
-    const iz0 = Math.floor(gz);
+    const ix0 = Math.floor(dx * sc.gridFreq);
+    const iy0 = Math.floor(dy * sc.gridFreq);
+    const iz0 = Math.floor(dz * sc.gridFreq);
     const scaleSeed = cfg.seed + sc.seedOff;
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oy = -1; oy <= 1; oy++) {
         for (let oz = -1; oz <= 1; oz++) {
-          const cx = ix0 + ox;
-          const cy = iy0 + oy;
-          const cz = iz0 + oz;
-
-          // Does a crater exist in this cell?
-          const existsRoll = hash3Unit(cx, cy, cz, scaleSeed);
-          if (existsRoll > sc.spawnProb) continue;
+          const cx = ix0 + ox, cy = iy0 + oy, cz = iz0 + oz;
+          if (hash3Unit(cx, cy, cz, scaleSeed) > sc.spawnProb) continue;
 
           // Jittered center projected onto unit sphere
-          const jx = cx + 0.15 + hash3Unit(cx, cy, cz, scaleSeed + 17) * 0.70;
-          const jy = cy + 0.15 + hash3Unit(cx, cy, cz, scaleSeed + 31) * 0.70;
-          const jz = cz + 0.15 + hash3Unit(cx, cy, cz, scaleSeed + 47) * 0.70;
+          const jx = cx + 0.16 + hash3Unit(cx, cy, cz, scaleSeed + 17) * 0.68;
+          const jy = cy + 0.16 + hash3Unit(cx, cy, cz, scaleSeed + 31) * 0.68;
+          const jz = cz + 0.16 + hash3Unit(cx, cy, cz, scaleSeed + 47) * 0.68;
           const clen = Math.hypot(jx, jy, jz) || 1.0;
-          const cnx = jx / clen;
-          const cny = jy / clen;
-          const cnz = jz / clen;
+          const cnx = jx / clen, cny = jy / clen, cnz = jz / clen;
 
-          // Power-law radius distribution (many small, few huge)
+          // Power-law size distribution (many small, few huge)
           const rRoll = hash3Unit(cx, cy, cz, scaleSeed + 73);
-          const rFrac = sc.minRadFrac + (sc.maxRadFrac - sc.minRadFrac) * Math.pow(rRoll, 2.2);
-          const radius = rFrac * cellSize;
-          if (radius < minRadius * 0.65) continue;
+          const radius = (sc.minRadFrac + (sc.maxRadFrac - sc.minRadFrac) * Math.pow(rRoll, 2.0)) * cellSize;
+          if (radius < minRadius * 0.6) continue;
 
-          // Fast chord-distance rejection
-          const ddx = dx - cnx;
-          const ddy = dy - cny;
-          const ddz = dz - cnz;
+          const ddx = dx - cnx, ddy = dy - cny, ddz = dz - cnz;
           const distSq = ddx * ddx + ddy * ddy + ddz * ddz;
-          const maxInflu = radius * 2.4;
+          const maxInflu = radius * 2.9;
           if (distSq > maxInflu * maxInflu) continue;
 
           const dist = Math.sqrt(distSq);
-          const d = dist / radius;
+          const dRaw = dist / radius;
 
-          // Age in [0 = fresh sharp, 1 = old softened/shallow]
+          // Tangent-plane angle around crater center for irregular outline, slump scars, and ejecta rays
+          const upRefX = Math.abs(cny) < 0.9 ? 0.0 : 1.0;
+          const upRefY = Math.abs(cny) < 0.9 ? 1.0 : 0.0;
+          const tx = upRefY * cnz;
+          const ty = -upRefX * cnz;
+          const tz = upRefX * cny - upRefY * cnx;
+          const tLen = Math.hypot(tx, ty, tz) || 1.0;
+          const ux = tx / tLen, uy = ty / tLen, uz = tz / tLen;
+          const vx = cny * uz - cnz * uy;
+          const vy = cnz * ux - cnx * uz;
+          const vz = cnx * uy - cny * ux;
+          const pxLoc = ddx * ux + ddy * uy + ddz * uz;
+          const pyLoc = ddx * vx + ddy * vy + ddz * vz;
+          const angle = Math.atan2(pyLoc, pxLoc);
+          const cSeed = hash3U32(cx, cy, cz, scaleSeed + 193);
+
+          // B.1: Irregular outline (+ mild polygonal shape on larger craters)
+          const isComplex = radius >= cfg.craterTransitionRadius;
+          const irr = 0.08 * angleNoise(angle, 3, cSeed);
+          const poly = isComplex ? 0.032 * Math.cos(angle * (5 + (cSeed % 3)) + (cSeed % 7)) : 0.0;
+          const d = dRaw * (1.0 + irr + poly);
+
+          // B.7: Seeded age (0 = young/sharp/terraced, 1 = old/shallow/filled)
           const age = hash3Unit(cx, cy, cz, scaleSeed + 97);
-          const ageDepthMul = 1.0 - age * 0.58;
-          const ageRimMul = 1.0 - age * 0.65;
-          const rimWidth = cfg.craterRimWidth + age * 0.14;
+          const diam = radius * 2.0;
 
-          // Depth scales with radius (0.10 to 0.20 of radius)
-          const depthRatio = cfg.craterDepthRatioMin +
-            hash3Unit(cx, cy, cz, scaleSeed + 127) * (cfg.craterDepthRatioMax - cfg.craterDepthRatioMin);
-          const depth = radius * depthRatio * ageDepthMul * cfg.craterHeightScale;
-          const rimH = depth * 0.42 * ageRimMul;
+          // Simple: depth ~0.2 * diam; Complex: shallower ~0.05-0.1 * diam
+          const rawDepth = isComplex
+            ? diam * (0.055 + 0.045 * (1.0 - clamp01((radius - cfg.craterTransitionRadius) / 0.14)))
+            : diam * 0.20;
+          const depth = rawDepth * (1.0 - age * 0.50);
+          const rimH = diam * 0.04 * (1.0 - age * 0.62) * (1.0 + 0.22 * angleNoise(angle, 5, cSeed + 11));
 
-          // Bowl with flat floor (d < 1)
+          const floorR = isComplex ? 0.55 : 0.22;
           let localBowl = 0.0;
+
           if (d < 1.0) {
-            localBowl = Math.max(-depth * (1.0 - d * d), -depth * 0.6);
-            // Large craters only: central peak
-            if (radius >= cfg.craterLargeThreshold) {
-              const peakH = depth * 0.36 * (1.0 - age * 0.5);
-              localBowl += peakH * Math.exp(-Math.pow(d / cfg.craterPeakWidth, 2.0));
+            if (isComplex) {
+              // B.2: Wide flat floor with low-amp infill / dune ripples on old craters
+              if (d < floorR) {
+                const infill = (age * 0.28 + 0.06) * depth *
+                  fbm3DSigned(dx * 32.0, dy * 32.0, dz * 32.0, cSeed + 41, 2);
+                const dunes = age > 0.45 ? depth * 0.08 * age * Math.sin(pxLoc * 140.0) : 0.0;
+                localBowl = -depth + infill + dunes;
+                floorMask = Math.max(floorMask, smoothstep(floorR, floorR * 0.72, d) * (1.0 - age * 0.35));
+                floorEdgeAO = Math.max(floorEdgeAO, smoothstep(floorR * 0.55, floorR * 0.98, d) * 0.85);
+              } else {
+                // B.3: Terraced slumped walls (N = 3-5 steps) + scalloped slump scars
+                const t = smoothstep(floorR, 1.0, d);
+                const steps = 3 + (cSeed % 3); // 3, 4, or 5 terraces
+                const tStep = (Math.floor(t * steps) + smoothstep(0.0, 1.0, fract(t * steps))) / steps;
+                const terraceMix = lerp(0.62, 0.18, age); // young=sharp terraced, old=eroded
+                const slump = 0.12 * angleNoise(angle, 9, cSeed + 23) * (1.0 - Math.abs(t - 0.5) * 2.0);
+                const t2 = clamp01(lerp(t, tStep, terraceMix) + slump);
+                localBowl = lerp(-depth, 0.0, t2);
+                wallMask = Math.max(wallMask, (1.0 - age * 0.45) * (0.65 + 0.35 * Math.abs(angleNoise(angle, 14, cSeed + 37))));
+                floorEdgeAO = Math.max(floorEdgeAO, smoothstep(0.32, 0.0, t) * 0.9);
+              }
+
+              // B.6: Central peak (complex only) — uplifted rough mound + ridged rock noise
+              if (d < 0.34) {
+                const peakH = depth * (0.32 + hash3Unit(cx, cy, cz, scaleSeed + 151) * 0.18) * (1.0 - age * 0.45);
+                const [pn] = gradNoise3DWithDeriv(dx * 38.0, dy * 38.0, dz * 38.0, cSeed + 67);
+                const rough = 0.65 + 0.45 * (1.0 - Math.sqrt(pn * pn + 0.02));
+                localBowl += peakH * Math.exp(-Math.pow(d / 0.15, 2.0)) * rough;
+              }
+            } else {
+              // Simple bowl crater: parabolic floor + sharp rim
+              localBowl = -depth * (1.0 - d * d);
+              floorMask = Math.max(floorMask, smoothstep(0.82, 0.25, d) * (1.0 - age * 0.35));
+              wallMask = Math.max(wallMask, smoothstep(0.35, 0.92, d) * (1.0 - age * 0.4));
+              floorEdgeAO = Math.max(floorEdgeAO, smoothstep(0.55, 0.15, d) * 0.65);
             }
-            floorMask = Math.max(floorMask, smoothstep(0.95, 0.45, d) * (1.0 - age * 0.4));
           }
 
-          // Raised rim ring around d = 1
-          const localRim = rimH * Math.exp(-Math.pow((d - 1.0) / rimWidth, 2.0));
-          rimMask = Math.max(rimMask, Math.exp(-Math.pow((d - 1.0) / (rimWidth * 1.1), 2.0)) * ageRimMul);
+          // B.4: Raised rim ring
+          const rimW = 0.10 + age * 0.09;
+          const localRim = rimH * Math.exp(-Math.pow((d - 1.0) / rimW, 2.0));
+          rimMask = Math.max(rimMask, Math.exp(-Math.pow((d - 1.0) / (rimW * 1.15), 2.0)) * (1.0 - age * 0.55));
 
-          // Fading ejecta blanket (d > 1)
+          // B.5: Fading ejecta blanket (d > 1..2.8) + radial rays + lumpy near-rim texture
           let localEjecta = 0.0;
-          if (d > 1.0) {
-            localEjecta = rimH * cfg.craterEjectaFactor * Math.pow(d, -3.0);
+          if (d > 1.0 && d < 2.8) {
+            const fade = smoothstep(2.8, 1.05, d);
+            const rays = 0.5 + 0.5 * angleNoise(angle, 16, cSeed + 83);
+            const lump = 0.72 + 0.45 * fbm3DSigned(dx * 26.0, dy * 26.0, dz * 26.0, cSeed + 91, 2) * smoothstep(2.0, 1.0, d);
+            localEjecta = rimH * 0.5 * Math.pow(d, -3.0) * fade * (0.75 + 0.45 * rays) * lump;
+            ejectaRayMask = Math.max(ejectaRayMask, rays * fade * Math.pow(d, -1.6) * (1.0 - age * 0.7));
           }
 
-          // Smooth blending for overlapping craters (not plain addition!)
-          bowlAccum = smin(bowlAccum, localBowl, cfg.craterBlendK);
-          rimAccum = smax(rimAccum, localRim, cfg.craterBlendK * 0.6);
-          ejectaAccum = smax(ejectaAccum, localEjecta, cfg.craterBlendK * 0.5);
+          // B.8: Smooth-min for floors, smooth-max for rims (never plain add)
+          floorAccum = smin(floorAccum, localBowl, cfg.craterBlendK);
+          rimAccum = smax(rimAccum, localRim, cfg.craterBlendK * 0.5);
+          ejectaAccum = smax(ejectaAccum, localEjecta, cfg.craterBlendK * 0.4);
         }
       }
     }
   }
 
   return {
-    delta: bowlAccum + rimAccum + ejectaAccum,
+    delta: floorAccum + rimAccum + ejectaAccum,
     floorMask: clamp01(floorMask),
     rimMask: clamp01(rimMask),
+    wallMask: clamp01(wallMask),
+    ejectaRayMask: clamp01(ejectaRayMask),
+    floorEdgeAO: clamp01(floorEdgeAO),
   };
 }
 
 /**
- * Pure deterministic terrain evaluation returning height + metadata for coloring & AO.
- * Optional `vertexSpacing` (in unit-sphere radians) skips noise/crater octaves
- * finer than the mesh spacing to prevent shimmering at low LOD (Phase 5).
+ * Un-clamped raw height evaluation on unit sphere (used by slope limiter).
  */
-export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
-  const len = Math.hypot(nx, ny, nz) || 1.0;
-  const dx = nx / len;
-  const dy = ny / len;
-  const dz = nz / len;
-
+function _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing = 0.0) {
   if (cfg.isGas) {
-    // Dramatic swirling storm bands + billowing anvil cloud domes + deep vortex troughs
     const wf = cfg.warpFreq;
     const wx = fbm3DSigned(dx * wf + 1.7, dy * wf + 9.2, dz * wf + 3.1, cfg.seed + 211, 3);
     const wz = fbm3DSigned(dx * wf + 4.1, dy * wf + 6.5, dz * wf + 1.3, cfg.seed + 419, 3);
@@ -446,131 +494,175 @@ export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
     const billows = Math.abs(fbm3DSigned((dx + wx * 0.38) * 4.5, dy * 4.5, (dz + wz * 0.38) * 4.5, cfg.seed + 71, 4)) * 1.15;
     const gusts = fbm3DSigned((dx + wz * 0.25) * 12.0, dy * 12.0, (dz + wx * 0.25) * 12.0, cfg.seed + 911, 2) * 0.22;
     const h = band + billows + gusts - 0.35;
-    const stormAO = clamp01(0.35 - h * 0.85);
-    return { height: h, craterFloor: 0.0, craterRim: 0.0, ridgeMask: clamp01(billows * 0.8), mountainMask: 0.0, valleyAO: stormAO };
+    return {
+      height: h,
+      craterFloor: 0, craterRim: 0, craterWall: 0, ejectaRay: 0,
+      ridgeMask: clamp01(billows * 0.8), mountainMask: 0, valleyAO: clamp01(0.35 - h * 0.85),
+    };
   }
 
-  // Max frequency resolvable without shimmering (Nyquist guard for Phase 5)
   const maxFreq = vertexSpacing > 1e-6 ? 0.45 / vertexSpacing : 1e9;
 
-  // --- Phase 1.4: Domain warping ---
+  // PART A.5 & A.7: Large isotropic 3D domain warp (~0.5 of mountain wavelength)
   const wf = cfg.warpFreq;
   const wa = cfg.warpAmp;
-  const wx = fbm3DSigned(dx * wf + 1.7, dy * wf + 9.2, dz * wf + 3.1, cfg.seed + 211, 2, cfg.lacunarity, cfg.gain);
-  const wy = fbm3DSigned(dx * wf + 8.3, dy * wf + 2.8, dz * wf + 5.7, cfg.seed + 317, 2, cfg.lacunarity, cfg.gain);
-  const wz = fbm3DSigned(dx * wf + 4.1, dy * wf + 6.5, dz * wf + 1.3, cfg.seed + 419, 2, cfg.lacunarity, cfg.gain);
+  const wx = fbm3DSigned(dx * wf + 1.7, dy * wf + 9.2, dz * wf + 3.1, cfg.seed + 211, 2, 2.0, 0.5);
+  const wy = fbm3DSigned(dx * wf + 8.3, dy * wf + 2.8, dz * wf + 5.7, cfg.seed + 317, 2, 2.0, 0.5);
+  const wz = fbm3DSigned(dx * wf + 4.1, dy * wf + 6.5, dz * wf + 1.3, cfg.seed + 419, 2, 2.0, 0.5);
   const px = dx + wa * wx;
   const py = dy + wa * wy;
   const pz = dz + wa * wz;
 
-  // --- Phase 1.5: Region masks (very low-frequency noise via smoothstep) ---
+  // Region masks (very low frequency via smoothstep)
   const mf = cfg.maskFreq;
   const rawMaskH = fbm3DSigned(dx * mf + 5.2, dy * mf + 1.3, dz * mf + 7.9, cfg.seed + 503, 2, 2.0, 0.5);
-  const rawMaskM = fbm3DSigned(px * mf * 1.15 - 3.4, py * mf * 1.15 + 4.1, pz * mf * 1.15 - 2.6, cfg.seed + 613, 2, 2.0, 0.5);
+  const rawMaskM = fbm3DSigned(px * mf * 1.1 - 3.4, py * mf * 1.1 + 4.1, pz * mf * 1.1 - 2.6, cfg.seed + 613, 2, 2.0, 0.5);
   const highlandMask = smoothstep(cfg.highlandEdge0, cfg.highlandEdge1, rawMaskH);
   const mountainMask = smoothstep(cfg.mountainEdge0, cfg.mountainEdge1, rawMaskM);
 
-  // --- Phase 1.1 & 1.7: Plains layer + fine octaves (clamped by maxFreq) ---
-  const pBase = fbm3DSigned(px * cfg.plainsFreq, py * cfg.plainsFreq, pz * cfg.plainsFreq, cfg.seed + 101, 3, cfg.lacunarity, cfg.gain);
+  // PART A.1: Plains layer (amp = wavelength * plainsSlopeFactor)
+  const plainsWavelength = 1.0 / cfg.plainsFreq;
+  const pBase = fbm3DSigned(px * cfg.plainsFreq, py * cfg.plainsFreq, pz * cfg.plainsFreq, cfg.seed + 101, cfg.plainsOctaves, cfg.lacunarity, cfg.gain);
   let pDetail = 0.0;
   if (cfg.detailFreq < maxFreq) {
-    let dSum = 0.0, dAmp = 0.5, dFreq = cfg.detailFreq, dNorm = 0.0;
-    for (let i = 0; i < cfg.detailOctaves; i++) {
-      if (dFreq > maxFreq) break;
-      const [v] = valueNoise3DWithDeriv(px * dFreq, py * dFreq, pz * dFreq, cfg.seed + 907 + i * 1013);
-      dSum += v * dAmp;
-      dNorm += dAmp;
-      dFreq *= cfg.lacunarity;
-      dAmp *= cfg.gain;
-    }
-    pDetail = dNorm > 0 ? dSum / dNorm : 0.0;
+    pDetail = fbm3DSigned(px * cfg.detailFreq, py * cfg.detailFreq, pz * cfg.detailFreq, cfg.seed + 907, cfg.detailOctaves, cfg.lacunarity, cfg.gain);
   }
-  const plainsH = pBase * cfg.plainsAmp + pDetail * cfg.plainsDetailAmp;
+  const plainsH = (pBase + pDetail * 0.25) * (plainsWavelength * cfg.plainsSlopeFactor);
 
-  // --- Phase 1.3: Billow / rounded noise ---
-  let billowSum = 0.0, bAmp = 0.5, bFreq = cfg.billowFreq, bNorm = 0.0;
-  let bDx = 0.0, bDy = 0.0, bDz = 0.0;
-  for (let i = 0; i < cfg.billowOctaves; i++) {
-    if (bFreq > maxFreq) break;
-    const [v, gx, gy, gz] = valueNoise3DWithDeriv(px * bFreq, py * bFreq, pz * bFreq, cfg.seed + 1400 + i * 977);
+  // Hills layer (billow/rounded noise, amp = wavelength * hillSlopeFactor)
+  let hillSum = 0.0;
+  let hFreq = cfg.hillFreq;
+  let hDx = 0.0, hDy = 0.0, hDz = 0.0;
+  for (let i = 0; i < cfg.hillOctaves; i++) {
+    if (hFreq > maxFreq) break;
+    const wl = 1.0 / hFreq;
+    const amp = wl * cfg.hillSlopeFactor;
+    const [v, gx, gy, gz] = gradNoise3DWithDeriv(px * hFreq, py * hFreq, pz * hFreq, cfg.seed + 1400 + i * 977);
     const sgn = v >= 0 ? 1.0 : -1.0;
-    const erodedAmp = bAmp / (1.0 + cfg.erosionK * 0.45 * (bDx * bDx + bDy * bDy + bDz * bDz));
-    billowSum += Math.abs(v) * erodedAmp;
-    bNorm += bAmp;
-    bDx += gx * sgn * erodedAmp * 0.6;
-    bDy += gy * sgn * erodedAmp * 0.6;
-    bDz += gz * sgn * erodedAmp * 0.6;
-    bFreq *= cfg.lacunarity;
-    bAmp *= cfg.gain;
+    const sSq = hDx * hDx + hDy * hDy + hDz * hDz;
+    const eAmp = amp / (1.0 + cfg.erosionK * 0.5 * sSq);
+    hillSum += Math.sqrt(v * v + 0.015) * eAmp;
+    hDx += gx * sgn * eAmp * 0.7;
+    hDy += gy * sgn * eAmp * 0.7;
+    hDz += gz * sgn * eAmp * 0.7;
+    hFreq *= cfg.lacunarity;
   }
-  const billowH = bNorm > 0 ? (billowSum / bNorm) * cfg.highlandAmp : 0.0;
+  const hillH = hillSum * highlandMask;
 
-  // --- Phase 1.2 & 1.6: Weighted ridged multifractal noise + fake erosion ---
-  let ridgeSum = 0.0, rAmp = 0.5, rFreq = cfg.ridgeFreq, rNorm = 0.0;
+  // PART A.2 & A.3: Mountain ranges — smooth-abs rounded ridged noise, power 1.3, weight cap 0.8,
+  // analytic derivative fake erosion, broad base profile (mask^1.5 * ridged)
+  let ridgeSum = 0.0;
+  let rNorm = 0.0;
+  let rFreq = cfg.mountainFreq;
   let weight = 1.0;
   let rDx = 0.0, rDy = 0.0, rDz = 0.0;
-  for (let i = 0; i < cfg.ridgeOctaves; i++) {
-    if (rFreq > maxFreq) break;
-    const [v, gx, gy, gz] = valueNoise3DWithDeriv(px * rFreq, py * rFreq, pz * rFreq, cfg.seed + 2400 + i * 1013);
-    const absV = Math.abs(v);
-    let n = 1.0 - absV;
-    n = n * n * weight;
-    weight = clamp01(n * 2.0);
-    const erodedAmp = rAmp / (1.0 + cfg.erosionK * (rDx * rDx + rDy * rDy + rDz * rDz));
-    ridgeSum += n * erodedAmp;
-    rNorm += rAmp;
-    const dFactor = -2.0 * (1.0 - absV) * (v >= 0 ? 1.0 : -1.0) * erodedAmp * 0.5;
-    rDx += gx * dFactor;
-    rDy += gy * dFactor;
-    rDz += gz * dFactor;
-    rFreq *= cfg.lacunarity;
-    rAmp *= cfg.gain;
-  }
-  const ridgeNorm = rNorm > 0 ? (ridgeSum / rNorm) : 0.0;
-  const ridgeH = ridgeNorm * cfg.mountainAmp;
+  let ridgeRawNorm = 0.0;
+  if (cfg.mountainSlopeFactor > 0.001 && mountainMask > 0.001) {
+    const baseWl = 1.0 / cfg.mountainFreq;
+    for (let i = 0; i < cfg.mountainOctaves; i++) {
+      if (rFreq > maxFreq) break;
+      const wl = 1.0 / rFreq;
+      const amp = wl * cfg.mountainSlopeFactor;
+      const [v, gx, gy, gz] = gradNoise3DWithDeriv(px * rFreq, py * rFreq, pz * rFreq, cfg.seed + 2400 + i * 1013);
+      // Smooth abs sqrt(n^2 + 0.02) -> rounded crests instead of needle spikes!
+      const sAbs = Math.sqrt(v * v + cfg.ridgeSmoothEps);
+      const baseRidge = Math.max(0.0, 1.0 - sAbs);
+      const shaped = Math.pow(baseRidge, cfg.ridgePower) * weight;
+      weight = Math.min(cfg.ridgeWeightCap, Math.max(0.0, shaped * 1.4));
 
-  // Blend terrain layers smoothly by region masks
-  let h = plainsH;
-  h = h * (1.0 - highlandMask) + (plainsH * 0.45 + billowH) * highlandMask;
-  if (cfg.mountainAmp > 0.001) {
-    h = h * (1.0 - mountainMask) + (billowH * 0.35 + ridgeH) * mountainMask;
+      const slopeSq = rDx * rDx + rDy * rDy + rDz * rDz;
+      const eAmp = amp / (1.0 + cfg.erosionK * slopeSq);
+      ridgeSum += shaped * eAmp;
+      rNorm += amp;
+      if (i === 0) ridgeRawNorm = shaped;
+
+      const dFactor = -cfg.ridgePower * Math.pow(Math.max(1e-4, baseRidge), cfg.ridgePower - 1.0) * (v / sAbs) * eAmp * 0.5;
+      rDx += gx * dFactor;
+      rDy += gy * dFactor;
+      rDz += gz * dFactor;
+      rFreq *= cfg.lacunarity;
+    }
+    if (rNorm > 1e-6) {
+      ridgeSum = (ridgeSum / rNorm) * (baseWl * cfg.mountainSlopeFactor * 1.45);
+    }
   }
-  // Ice worlds get dramatic fractured crevasses & jagged pressure ridges
+  const maskBase = Math.pow(mountainMask, 1.5);
+  const mountainH = maskBase * ridgeSum;
+
+  // PART A.6: Talus skirt concave apron flaring smoothly into plains via smooth-max
+  const baseTerrain = plainsH + hillH;
+  let h = baseTerrain + smax(0.0, mountainH, cfg.talusBlend) - cfg.talusBlend * 0.25;
+
+  // Ice worlds get crisp fractured crevasses & moderate serac ridges
   if (cfg.kind === "ice") {
     const crack = Math.abs(fbm3DSigned(px * 9.5, py * 9.5, pz * 9.5, cfg.seed + 733, 2));
-    if (crack < 0.07) {
-      h -= (0.07 - crack) * 2.1; // sharp glacial crevasse
-    }
-    h += ridgeNorm * 0.24; // crisp serac spines
+    if (crack < 0.06) h -= (0.06 - crack) * 0.14;
   }
 
-  // --- Phase 2: Multi-scale 3x3x3 grid craters (clamped by vertex spacing) ---
-  const craterRes = sampleCraters3D(cfg, dx, dy, dz, vertexSpacing);
-  h += craterRes.delta;
+  // PART B: Multi-scale Mars-style simple & complex craters (big first)
+  const cr = sampleCraters3D(cfg, dx, dy, dz, vertexSpacing);
+  h += cr.delta;
 
-  // Valley bottom fake AO (darker in deep lows & crater floors)
-  const valleyAO = clamp01((0.12 - h) * 1.4 + craterRes.floorMask * 0.65);
-
+  const valleyAO = clamp01(cr.floorEdgeAO * 0.72 + cr.floorMask * 0.28 + (0.02 - h) * 3.5);
   return {
     height: h + cfg.baseOffset,
-    craterFloor: craterRes.floorMask,
-    craterRim: craterRes.rimMask,
-    ridgeMask: clamp01(ridgeNorm * mountainMask * 1.3),
-    mountainMask,
+    craterFloor: cr.floorMask,
+    craterRim: cr.rimMask,
+    craterWall: cr.wallMask,
+    ejectaRay: cr.ejectaRayMask,
+    ridgeMask: clamp01(ridgeRawNorm * maskBase * 1.4),
+    mountainMask: maskBase,
     valleyAO,
   };
 }
 
 /**
- * Convenience pure height getter for geometry builders & physics queries.
+ * Pure deterministic terrain evaluation WITH PART A.4 smooth slope limiter.
+ * Estimates slope via finite differences and softly compresses steepness above
+ * maxSlope (default ~35°, with small seeded cliff patches up to 55°).
  */
+export function sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing = 0.0) {
+  const len = Math.hypot(nx, ny, nz) || 1.0;
+  const dx = nx / len, dy = ny / len, dz = nz / len;
+
+  const info = _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing);
+  if (cfg.isGas) return info;
+
+  // Soft slope limiter (Part A.4): allow small local cliff patches up to 55 deg
+  const eps = 0.008;
+  const hx = _sampleRawInfo(cfg, dx + eps, dy, dz, vertexSpacing).height - info.height;
+  const hz = _sampleRawInfo(cfg, dx, dy, dz + eps, vertexSpacing).height - info.height;
+  const rawSlope = Math.hypot(hx, hz) / eps;
+
+  const patchRoll = fbm3DSigned(dx * 5.0, dy * 5.0, dz * 5.0, cfg.seed + 887, 2);
+  const localMaxDeg = lerp(cfg.maxSlopeDeg, cfg.localCliffDeg, smoothstep(0.18, 0.42, patchRoll));
+  const maxTan = Math.tan((localMaxDeg * Math.PI) / 180.0);
+
+  if (rawSlope > maxTan * 0.75) {
+    // True smooth tanh soft-knee compression toward local neighborhood mean (zero kinks!)
+    const hxm = _sampleRawInfo(cfg, dx - eps, dy, dz, vertexSpacing).height;
+    const hzm = _sampleRawInfo(cfg, dx, dy, dz - eps, vertexSpacing).height;
+    const localMean = 0.25 * (info.height + hx + info.height + hz + hxm + hzm);
+    const excess = (rawSlope - maxTan * 0.75) / (maxTan * cfg.slopeLimitSoftness);
+    const compressed = maxTan * (0.75 + cfg.slopeLimitSoftness * Math.tanh(excess));
+    const ratio = compressed / Math.max(1e-5, rawSlope);
+    info.height = lerp(localMean, info.height, ratio);
+  }
+
+  return info;
+}
+
 export function sampleTerrainHeight(cfg, nx, ny, nz, vertexSpacing = 0.0) {
   return sampleTerrainInfo(cfg, nx, ny, nz, vertexSpacing).height;
 }
 
 /**
- * Phase 4: Deterministic vertex color from height, slope, low-freq color patches,
- * crater floors/rims, ridge tops, and fake ambient occlusion.
+ * PART B + Phase 4 Coloring:
+ * - Rim & fresh ejecta: lighter & slightly warmer
+ * - Crater floor: distinct darker/smoother albedo
+ * - Crater wall: darker vertical streaks running down slope
+ * - Radial ejecta rays: faint lighter streaks
+ * - Fake AO darkening crater floor edges & wall base
  */
 export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
   const h = info.height;
@@ -585,65 +677,59 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
   }
 
-  const t = clamp01((h + 0.16) / 0.92);
+  const t = clamp01((h + 0.04) / 0.22);
   let rgb;
 
   if (cfg.kind === "oceanic") {
-    if (h < 0.005) {
+    if (h < 0.0) {
       rgb = pal[0];
-    } else if (slope > 0.28) {
-      rgb = lerpRgb([0.34, 0.31, 0.27], pal[2], 0.30);
-    } else if (t < 0.60) {
-      rgb = lerpRgb(pal[1], pal[2], t / 0.60);
+    } else if (slope > 0.22) {
+      rgb = lerpRgb([0.34, 0.31, 0.27], pal[2], 0.28);
+    } else if (t < 0.62) {
+      rgb = lerpRgb(pal[1], pal[2], t / 0.62);
     } else {
-      rgb = lerpRgb(pal[2], pal[3], (t - 0.60) / 0.40);
+      rgb = lerpRgb(pal[2], pal[3], (t - 0.62) / 0.38);
     }
-  } else if (cfg.kind === "volcanic") {
-    rgb = t < 0.45 ? lerpRgb(pal[0], pal[1], t / 0.45) : lerpRgb(pal[1], pal[2], (t - 0.45) / 0.55);
-    const crack = Math.abs(fbm3DSigned(nx * 14.0, ny * 14.0, nz * 14.0, cfg.seed + 411, 2));
-    if (crack < 0.08 && h < 0.08) rgb = lerpRgb(rgb, pal[3], 0.85);
   } else if (cfg.kind === "ice") {
-    // Glacial personality: deep cobalt/teal crevasses -> translucent ice shelves -> frost ridges
-    const t = clamp01((h + 0.14) / 0.85);
     rgb = t < 0.35
       ? lerpRgb(pal[0], pal[1], t / 0.35)
       : (t < 0.72 ? lerpRgb(pal[1], pal[2], (t - 0.35) / 0.37) : lerpRgb(pal[2], pal[3], (t - 0.72) / 0.28));
-    if (slope > 0.14) rgb = lerpRgb(rgb, pal[0], clamp01((slope - 0.14) * 2.8) * 0.78);
-    // Sharp white frost along jagged pressure ridges
-    const frost = clamp01(info.ridgeMask * 0.75 + info.craterRim * 0.5);
-    if (frost > 0.01) rgb = lerpRgb(rgb, [0.95, 0.98, 1.0], frost * 0.58);
-    // Pressure cracks
-    const crack = Math.abs(fbm3DSigned(nx * 16.0, ny * 16.0, nz * 16.0, cfg.seed + 733, 2));
-    if (crack < 0.055) rgb = lerpRgb(rgb, [0.06, 0.16, 0.30], 0.65);
+    if (slope > 0.14) rgb = lerpRgb(rgb, pal[0], clamp01((slope - 0.14) * 2.5) * 0.76);
+    if (info.ridgeMask > 0.02) rgb = lerpRgb(rgb, [0.95, 0.98, 1.0], info.ridgeMask * 0.55);
+  } else if (cfg.kind === "volcanic") {
+    rgb = t < 0.45 ? lerpRgb(pal[0], pal[1], t / 0.45) : lerpRgb(pal[1], pal[2], (t - 0.45) / 0.55);
+    if (Math.abs(fbm3DSigned(nx * 14.0, ny * 14.0, nz * 14.0, cfg.seed + 411, 2)) < 0.08 && h < 0.02) {
+      rgb = lerpRgb(rgb, pal[3], 0.85);
+    }
   } else {
-    // Dust/sand on flat areas -> midrock -> bright ridge tops
-    rgb = t < 0.38
-      ? lerpRgb(pal[1], pal[2], t / 0.38)
-      : lerpRgb(pal[2], pal[3], (t - 0.38) / 0.62);
-
-    // Subtle low-frequency color variation patches across the sphere
+    rgb = t < 0.40 ? lerpRgb(pal[1], pal[2], t / 0.40) : lerpRgb(pal[2], pal[3], (t - 0.40) / 0.60);
     const patch = fbm3DSigned(nx * cfg.colorPatchFreq, ny * cfg.colorPatchFreq, nz * cfg.colorPatchFreq, cfg.seed + 881, 2);
     rgb = lerpRgb(rgb, patch > 0 ? pal[3] : pal[0], Math.abs(patch) * cfg.dustColorBlend);
-
-    // Steep slopes = exposed darker rock
-    if (slope > 0.14) {
-      const rockT = clamp01((slope - 0.14) * 2.4);
-      rgb = lerpRgb(rgb, pal[0], rockT * 0.72);
-    }
-
-    // Crater rims & ridge tops lighter (fresh exposed ejecta / highlights)
-    const brightMask = clamp01(info.craterRim * 0.6 + info.ridgeMask * 0.45);
-    if (brightMask > 0.01) {
-      rgb = lerpRgb(rgb, pal[3], brightMask * 0.42);
-    }
-
-    // Crater floors darker
-    if (info.craterFloor > 0.01) {
-      rgb = lerpRgb(rgb, pal[0], info.craterFloor * 0.40);
-    }
+    if (slope > 0.14) rgb = lerpRgb(rgb, pal[0], clamp01((slope - 0.14) * 2.2) * 0.70);
   }
 
-  // Cheap fake ambient occlusion in crater floors & valley bottoms
+  // Crater walls: darker streaks running down slope
+  if (info.craterWall > 0.02) {
+    rgb = lerpRgb(rgb, [pal[0][0] * 0.85, pal[0][1] * 0.80, pal[0][2] * 0.78], info.craterWall * 0.45);
+  }
+  // Crater floor: distinct darker/smoother albedo
+  if (info.craterFloor > 0.02) {
+    rgb = lerpRgb(rgb, [pal[0][0] * 0.92, pal[0][1] * 0.88, pal[0][2] * 0.86], info.craterFloor * 0.42);
+  }
+  // Crater rim & fresh ejecta: lighter & slightly warmer
+  const warmLight = [Math.min(1, pal[3][0] * 1.06), Math.min(1, pal[3][1] * 1.02), pal[3][2] * 0.94];
+  if (info.craterRim > 0.02) {
+    rgb = lerpRgb(rgb, warmLight, info.craterRim * 0.50);
+  }
+  if (info.ejectaRay > 0.02) {
+    rgb = lerpRgb(rgb, warmLight, info.ejectaRay * 0.30);
+  }
+  // Ridge tops lighter
+  if (info.ridgeMask > 0.02) {
+    rgb = lerpRgb(rgb, pal[3], info.ridgeMask * 0.38);
+  }
+
+  // Fake AO darkening crater floor edges & valley bottoms
   const ao = 1.0 - info.valleyAO * cfg.aoStrength;
   return [rgb[0] * ao, rgb[1] * ao, rgb[2] * ao];
 }

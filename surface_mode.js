@@ -74,12 +74,14 @@ function makeDetailedTerrainMaterial(isGas, kind) {
         .replace(
           "#include <common>",
           `#include <common>
-           varying vec3 vDetailWorldPos;`
+           varying vec3 vDetailWorldPos;
+           varying vec3 vDetailWorldNorm;`
         )
         .replace(
           "#include <worldpos_vertex>",
           `#include <worldpos_vertex>
-           vDetailWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+           vDetailWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+           vDetailWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -87,6 +89,7 @@ function makeDetailedTerrainMaterial(isGas, kind) {
           "#include <common>",
           `#include <common>
            varying vec3 vDetailWorldPos;
+           varying vec3 vDetailWorldNorm;
            float detHash(vec3 p) {
              p = fract(p * 0.3183099 + 0.1);
              p *= 17.0;
@@ -108,16 +111,26 @@ function makeDetailedTerrainMaterial(isGas, kind) {
           `#include <normal_fragment_maps>
            {
              float d = length(vViewPosition);
-             float fade = clamp(1.0 - d / 160.0, 0.0, 1.0);
+             float fade = clamp(1.0 - d / 170.0, 0.0, 1.0);
              if (fade > 0.01) {
-               vec3 p = vDetailWorldPos * 1.15;
+               // Triplanar sampling weights so steep cliffs never stretch
+               vec3 blend = abs(normalize(vDetailWorldNorm));
+               blend = pow(blend, vec3(4.0));
+               blend /= max(0.0001, blend.x + blend.y + blend.z);
+               float sc = 1.15;
                float e = 0.08;
-               float n0 = detNoise(p);
-               float nx = detNoise(p + vec3(e, 0.0, 0.0)) - n0;
-               float ny = detNoise(p + vec3(0.0, e, 0.0)) - n0;
-               float nz = detNoise(p + vec3(0.0, 0.0, e)) - n0;
-               vec3 fineGrad = vec3(nx, ny, nz) * (0.28 * fade);
-               normal = normalize(normal + fineGrad);
+               vec3 px = vDetailWorldPos.zyx * sc;
+               vec3 py = vDetailWorldPos.xzy * sc;
+               vec3 pz = vDetailWorldPos.xyz * sc;
+               float gx = detNoise(px + vec3(e,0,0)) - detNoise(px);
+               float gy = detNoise(py + vec3(e,0,0)) - detNoise(py);
+               float gz = detNoise(pz + vec3(e,0,0)) - detNoise(pz);
+               float nX = gx * blend.x + gy * blend.y + gz * blend.z;
+               float gxz = detNoise(px + vec3(0,0,e)) - detNoise(px);
+               float gyz = detNoise(py + vec3(0,0,e)) - detNoise(py);
+               float gzz = detNoise(pz + vec3(0,0,e)) - detNoise(pz);
+               float nZ = gxz * blend.x + gyz * blend.y + gzz * blend.z;
+               normal = normalize(normal + vec3(nX, 0.0, nZ) * (0.34 * fade));
              }
            }`
         );
@@ -304,7 +317,7 @@ export class SurfaceWorld {
     this._jumpQueued = false;
 
     this.worldSize = 420;
-    this.segments = 128;
+    this.segments = 160;
     this.pal = profile.palette || [[0.2, 0.2, 0.2], [0.45, 0.45, 0.45], [0.7, 0.7, 0.7], [0.9, 0.9, 0.9]];
     this.oceanY = this.kind === "oceanic" ? 0.0 : -9999.0;
     this.caveZones = [];
@@ -323,6 +336,7 @@ export class SurfaceWorld {
       this._gasCloudTex.offset.x = (this._gasCloudTex.offset.x + dt * 0.018) % 1.0;
       this._gasCloudTex.offset.y = (this._gasCloudTex.offset.y + dt * 0.007) % 1.0;
     }
+    this._buildDebugPanel();
     this._syncCamera();
   }
 
@@ -550,24 +564,12 @@ export class SurfaceWorld {
     }
     geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    this.scene.add(new THREE.Mesh(geo, this.terrainMat));
+    if (this._terrainMesh) { this.scene.remove(this._terrainMesh); this._terrainMesh.geometry.dispose(); }
+    this._terrainMesh = new THREE.Mesh(geo, this.terrainMat);
+    this.scene.add(this._terrainMesh);
 
-    // Phase 5: Cube-sphere quadtree LOD extending smoothly around the planet horizon
-    // (centered at (0, -lodRadius - 30, 0) so distant horizon uses Web Worker chunks + skirts)
-    if (!this.isGas) {
-      this.lodRadius = 1100;
-      this.lod = new CubeSphereLOD(this.terrainCfg, this.pal, this.terrainMat, {
-        radius: this.lodRadius,
-        heightScale: this.terrainCfg.surfaceAmp * 1.1,
-        seg: 32,          // 33x33 vertices per chunk
-        maxDepth: 3,
-        splitFactor: 2.2,
-        maxBuildsPerFrame: 4,
-        maxCache: 72,
-      });
-      this.lod.group.position.set(0, -this.lodRadius - 24, 0);
-      this.scene.add(this.lod.group);
-    }
+    // Compute slope histogram & biggest mountain H/W ratio for the Debug HUD readout
+    this._computeDebugMetrics();
 
     if (this.kind === "oceanic") {
       const wGeo = new THREE.PlaneGeometry(this.worldSize * 1.15, this.worldSize * 1.15);
@@ -856,6 +858,134 @@ export class SurfaceWorld {
     this.scene.add(leaves);
   }
 
+  _computeDebugMetrics() {
+    let over30 = 0, over45 = 0, over60 = 0, maxDeg = 0;
+    let minH = Infinity, maxH = -Infinity;
+    const grid = 20;
+    const total = grid * grid;
+    const eps = 2.0 / this.terrainCfg.metersPerRad;
+    for (let iz = 0; iz < grid; iz++) {
+      for (let ix = 0; ix < grid; ix++) {
+        const dx = ((ix / (grid - 1)) * 2 - 1) * this.terrainCfg.surfacePatchRadiusRad;
+        const dz = ((iz / (grid - 1)) * 2 - 1) * this.terrainCfg.surfacePatchRadiusRad;
+        const h0 = sampleTerrainInfo(this.terrainCfg, dx, 1.0, dz, 0).height;
+        const hm = h0 * this.terrainCfg.surfaceAmp;
+        if (hm < minH) minH = hm;
+        if (hm > maxH) maxH = hm;
+        const hx = sampleTerrainInfo(this.terrainCfg, dx + eps, 1.0, dz, 0).height - h0;
+        const hz = sampleTerrainInfo(this.terrainCfg, dx, 1.0, dz + eps, 0).height - h0;
+        const deg = (Math.atan(Math.hypot(hx, hz) / eps) * 180) / Math.PI;
+        if (deg > maxDeg) maxDeg = deg;
+        if (deg > 30) over30++;
+        if (deg > 45) over45++;
+        if (deg > 60) over60++;
+      }
+    }
+    const baseWidthM = this.terrainCfg.metersPerRad / Math.max(0.5, this.terrainCfg.mountainFreq);
+    this.debugStats = {
+      over30: ((over30 / total) * 100).toFixed(1),
+      over45: ((over45 / total) * 100).toFixed(1),
+      over60: ((over60 / total) * 100).toFixed(1),
+      maxDeg: maxDeg.toFixed(1),
+      minH: minH.toFixed(1),
+      maxH: maxH.toFixed(1),
+      hwRatio: ((maxH - minH) / baseWidthM).toFixed(2),
+    };
+  }
+
+  _buildDebugPanel() {
+    if (this._debugEl) this._debugEl.remove();
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:fixed;bottom:16px;left:16px;z-index:45;font:11px/1.4 'Inter',system-ui,sans-serif;color:#dbe7f5;pointer-events:auto;";
+    const btn = document.createElement("button");
+    btn.textContent = "TERRAIN DEBUG";
+    btn.style.cssText = "background:rgba(10,16,28,0.82);border:1px solid rgba(110,170,255,0.38);color:#cfe4ff;padding:5px 10px;border-radius:6px;cursor:pointer;font:600 10px/1 'Inter',sans-serif;letter-spacing:0.08em;";
+    const body = document.createElement("div");
+    body.style.cssText = "display:none;margin-top:6px;background:rgba(8,13,22,0.88);border:1px solid rgba(110,170,255,0.28);border-radius:8px;padding:10px 12px;width:230px;backdrop-filter:blur(8px);";
+    const s = this.debugStats || {};
+    const c = this.terrainCfg;
+    const statsDiv = document.createElement("div");
+    const renderStats = () => {
+      const ds = this.debugStats || {};
+      statsDiv.innerHTML =
+        `<div style="color:#7fb8ff;font-weight:700;margin-bottom:4px;">${c.archetype.toUpperCase()} · SEED ${c.seed}</div>` +
+        `<div>Relief: ${ds.minH}m .. ${ds.maxH}m · H/W ${ds.hwRatio}</div>` +
+        `<div>Slope &gt;30°: ${ds.over30}% · &gt;45°: ${ds.over45}% · &gt;60°: ${ds.over60}%</div>` +
+        `<div style="margin-bottom:8px;">Max slope: ${ds.maxDeg}°</div>`;
+    };
+    renderStats();
+    body.appendChild(statsDiv);
+
+    const addSlider = (label, key, min, max, step) => {
+      const row = document.createElement("label");
+      row.style.cssText = "display:block;margin-bottom:6px;";
+      const valSpan = document.createElement("span");
+      valSpan.style.float = "right";
+      valSpan.textContent = Number(c[key]).toFixed(2);
+      row.innerHTML = `<span>${label}</span>`;
+      row.appendChild(valSpan);
+      const inp = document.createElement("input");
+      inp.type = "range"; inp.min = min; inp.max = max; inp.step = step; inp.value = c[key];
+      inp.style.cssText = "width:100%;margin-top:2px;";
+      inp.addEventListener("input", (e) => {
+        e.stopPropagation();
+        c[key] = parseFloat(inp.value);
+        valSpan.textContent = c[key].toFixed(2);
+      });
+      inp.addEventListener("change", () => {
+        this._rebuildTerrainOnly();
+        renderStats();
+      });
+      row.appendChild(inp);
+      body.appendChild(row);
+    };
+
+    if (!this.isGas) {
+      addSlider("Mountain Slope", "mountainSlopeFactor", 0.0, 0.45, 0.02);
+      addSlider("Max Slope (°)", "maxSlopeDeg", 18, 55, 1);
+      addSlider("Erosion k", "erosionK", 0.0, 2.5, 0.1);
+      addSlider("Crater Density", "craterDensity", 0.0, 1.0, 0.05);
+    }
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      body.style.display = body.style.display === "none" ? "block" : "none";
+    });
+    wrap.appendChild(btn);
+    wrap.appendChild(body);
+    document.body.appendChild(wrap);
+    this._debugEl = wrap;
+  }
+
+  _rebuildTerrainOnly() {
+    if (!this._terrainMesh) return;
+    const geo = new THREE.PlaneGeometry(this.worldSize, this.worldSize, this.segments, this.segments);
+    geo.rotateX(-Math.PI * 0.5);
+    const pos = geo.attributes.position;
+    const normals = new Float32Array(pos.count * 3);
+    const colors = new Float32Array(pos.count * 3);
+    const eps = 1.6;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      const info = this.sampleInfo(x, z);
+      pos.setY(i, info.heightM);
+      const hx = this.sampleHeight(x + eps, z) - this.sampleHeight(x - eps, z);
+      const hz = this.sampleHeight(x, z + eps) - this.sampleHeight(x, z - eps);
+      let nx = -hx / (2 * eps), ny = 1.0, nz = -hz / (2 * eps);
+      const nLen = Math.hypot(nx, ny, nz) || 1.0;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+      normals[i * 3] = nx; normals[i * 3 + 1] = ny; normals[i * 3 + 2] = nz;
+      const slope = 1.0 - Math.max(0.0, ny);
+      const rgb = sampleTerrainColor(this.terrainCfg, this.pal, info.dx, info.dy, info.dz, info, slope);
+      colors[i * 3] = rgb[0]; colors[i * 3 + 1] = rgb[1]; colors[i * 3 + 2] = rgb[2];
+    }
+    geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    this._terrainMesh.geometry.dispose();
+    this._terrainMesh.geometry = geo;
+    this._computeDebugMetrics();
+  }
+
   queueJump() {
     this._jumpQueued = true;
   }
@@ -926,6 +1056,7 @@ export class SurfaceWorld {
   }
 
   dispose() {
+    if (this._debugEl) { this._debugEl.remove(); this._debugEl = null; }
     if (this.lod) {
       this.lod.dispose();
       this.lod = null;
