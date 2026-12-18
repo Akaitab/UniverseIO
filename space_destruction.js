@@ -20,8 +20,8 @@ const TAU = Math.PI * 2.0;
 
 export const DESTRUCTION_CONFIG = {
   stationRatio: 10.0,     // exact 10x size of the REAL rendered target (planet/jupiter/sun)
-  stationGap: 2.6,        // clear scaled gap so station NEVER enters target
-  warpDuration: 2.2,      // warp-in zoom duration (s)
+  stationGap: 12.0,       // wide dramatic gap so laser stretches far across space
+  warpDuration: 2.8,      // warp-in zoom duration from far away (s)
   chargeDuration: 4.0,    // converging superlaser charge-up (s)
   meltDuration: 10.0,     // planet surface melt / star instability (s)
   explodeDuration: 12.0,  // debris / cloud / nebula expansion (s)
@@ -549,6 +549,10 @@ export class SpaceDestruction {
     this._nebWispPink = makeWispyNebulaTex(255, 84, 178);
     this._nebWispLime = makeWispyNebulaTex(120, 255, 92);
     this._nebWispOrange = makeWispyNebulaTex(255, 102, 28);
+    this._nebWispViolet = makeWispyNebulaTex(165, 68, 255);
+    this._nebWispGold = makeWispyNebulaTex(255, 202, 48);
+    this._nebWispTeal = makeWispyNebulaTex(24, 255, 198);
+    this._nebWispCrimson = makeWispyNebulaTex(255, 52, 92);
 
     this._buildHud();
   }
@@ -659,7 +663,7 @@ export class SpaceDestruction {
       dbg.appendChild(r);
     };
     addSlider("Station Ratio", "stationRatio", 1.0, 16.0, 0.5);
-    addSlider("Gap Ratio", "stationGap", 0.3, 2.0, 0.05);
+    addSlider("Gap Ratio", "stationGap", 2.0, 30.0, 0.5);
     addSlider("Melt Duration (s)", "meltDuration", 4, 20, 0.5);
     addSlider("Fragments", "fragmentCount", 12, 100, 4);
     addSlider("Shock Speed", "shockSpeed", 0.3, 2.5, 0.1);
@@ -767,7 +771,9 @@ export class SpaceDestruction {
     const tAbs = target.getAbsPos();
     const toCam = new THREE.Vector3(camAbs[0] - tAbs[0], camAbs[1] - tAbs[1], camAbs[2] - tAbs[2]).normalize();
     if (toCam.lengthSq() < 0.01) toCam.set(0, 0, 1);
-    const side = new THREE.Vector3(-toCam.z, 0.22, toCam.x).normalize();
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.app.camera.quaternion).normalize();
+    const upDir = new THREE.Vector3(0, 1, 0).applyQuaternion(this.app.camera.quaternion).normalize();
+    const side = camRight.clone().negate(); // always to the LEFT in front of the player
 
     const root = new THREE.Group();
     root.frustumCulled = false;
@@ -779,17 +785,37 @@ export class SpaceDestruction {
 
     const beamGroup = new THREE.Group();
     beamGroup.frustumCulled = false;
+    const haloGeo = new THREE.CylinderGeometry(R * 0.55, R * 0.85, 1.0, 16, 1, true);
+    haloGeo.rotateX(Math.PI / 2);
+    haloGeo.translate(0, 0, 0.5);
+    const haloBeam = new THREE.Mesh(
+      haloGeo,
+      new THREE.MeshBasicMaterial({ color: 0x00ff44, transparent: true, opacity: 0.38, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+    );
+    haloBeam.frustumCulled = false;
+    haloBeam.renderOrder = 20;
+
+    const outerGeo = new THREE.CylinderGeometry(R * 0.26, R * 0.44, 1.0, 14, 1, true);
+    outerGeo.rotateX(Math.PI / 2);
+    outerGeo.translate(0, 0, 0.5);
     const outerBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(R * 0.35, R * 0.58, 1.0, 14, 1, true),
-      new THREE.MeshBasicMaterial({ color: cfg.beamColor, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+      outerGeo,
+      new THREE.MeshBasicMaterial({ color: cfg.beamColor, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
     );
-    outerBeam.rotation.x = Math.PI / 2; outerBeam.translateZ(0.5); outerBeam.frustumCulled = false;
+    outerBeam.frustumCulled = false;
+    outerBeam.renderOrder = 21;
+
+    const coreGeo = new THREE.CylinderGeometry(R * 0.10, R * 0.18, 1.0, 12, 1, true);
+    coreGeo.rotateX(Math.PI / 2);
+    coreGeo.translate(0, 0, 0.5);
     const coreBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(R * 0.12, R * 0.22, 1.0, 10, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.96, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+      coreGeo,
+      new THREE.MeshBasicMaterial({ color: 0xdfffdc, transparent: true, opacity: 0.98, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
     );
-    coreBeam.rotation.x = Math.PI / 2; coreBeam.translateZ(0.5); coreBeam.frustumCulled = false;
-    beamGroup.add(outerBeam, coreBeam);
+    coreBeam.frustumCulled = false;
+    coreBeam.renderOrder = 22;
+
+    beamGroup.add(haloBeam, outerBeam, coreBeam);
     beamGroup.visible = false;
     this.scene.add(beamGroup);
 
@@ -924,13 +950,17 @@ export class SpaceDestruction {
       // Gorgeous irregular deep-space Crab Nebula built from 72 layered wispy billboards
       // (electric cyan core, magenta-pink inner veins, lime & fiery orange outer filaments!)
       const palettes = [
-        { tex: this._nebWispCyan,   rMin: 0.05, rMax: 0.52, maxS: 3.4 },
-        { tex: this._nebWispPink,   rMin: 0.18, rMax: 0.72, maxS: 3.0 },
-        { tex: this._nebWispLime,   rMin: 0.45, rMax: 0.92, maxS: 2.8 },
-        { tex: this._nebWispOrange, rMin: 0.58, rMax: 1.18, maxS: 3.2 },
+        { tex: this._nebWispCyan,    rMin: 0.05, rMax: 0.54, maxS: 3.6 },
+        { tex: this._nebWispTeal,    rMin: 0.12, rMax: 0.68, maxS: 3.4 },
+        { tex: this._nebWispPink,    rMin: 0.18, rMax: 0.78, maxS: 3.2 },
+        { tex: this._nebWispViolet,  rMin: 0.25, rMax: 0.90, maxS: 3.5 },
+        { tex: this._nebWispLime,    rMin: 0.42, rMax: 0.96, maxS: 3.0 },
+        { tex: this._nebWispGold,    rMin: 0.35, rMax: 1.05, maxS: 3.1 },
+        { tex: this._nebWispOrange,  rMin: 0.55, rMax: 1.22, maxS: 3.4 },
+        { tex: this._nebWispCrimson, rMin: 0.48, rMax: 1.28, maxS: 3.3 },
       ];
-      for (let i = 0; i < 72; i++) {
-        const p = palettes[i < 20 ? 0 : (i < 38 ? 1 : (i < 54 ? 2 : 3))];
+      for (let i = 0; i < 128; i++) {
+        const p = palettes[i % palettes.length];
         const sm = new THREE.SpriteMaterial({
           map: p.tex,
           transparent: true,
@@ -942,13 +972,13 @@ export class SpaceDestruction {
         const sp = new THREE.Sprite(sm);
         sp.frustumCulled = false;
         root.add(sp);
-        // Oval irregular nebula spread (1.45 x 0.95 x 1.2) — NOT a round ball!
-        const dir = new THREE.Vector3((rng() - 0.5) * 1.45, (rng() - 0.5) * 0.95, (rng() - 0.5) * 1.2).normalize();
+        // Oval irregular nebula spread (1.55 x 1.0 x 1.25) — lush multi-color clouds!
+        const dir = new THREE.Vector3((rng() - 0.5) * 1.55, (rng() - 0.5) * 1.0, (rng() - 0.5) * 1.25).normalize();
         const spd = p.rMin + rng() * (p.rMax - p.rMin);
         clouds.push({
           sprite: sp, mat: sm, dir,
-          speed: R * spd * 3.1,
-          maxSize: R * (p.maxS * (0.65 + rng() * 0.65)),
+          speed: R * spd * 3.3,
+          maxSize: R * (p.maxS * (0.65 + rng() * 0.75)),
         });
       }
     }
@@ -972,7 +1002,7 @@ export class SpaceDestruction {
       flash, flashMat,
       chunks, clouds, nebulaShells,
       debrisData: typeof debrisData !== "undefined" ? debrisData : null,
-      toCam, side,
+      toCam, side, upDir,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
       sfxCharge: false, sfxBeam: false, sfxBoom: false,
@@ -1070,11 +1100,15 @@ export class SpaceDestruction {
     ev.root.position.copy(targetLocal);
     ev.meltShell.position.copy(targetLocal);
 
-    // Position station cleanly offset toward camera side so BOTH fit in frame!
+    // Position station far to the LEFT of the target, and farPos DEEP in front of the player (never behind!)
     const holdPos = targetLocal.clone()
       .addScaledVector(ev.side, R + dsRad + R * cfg.stationGap)
-      .addScaledVector(ev.toCam, R * 0.40);
-    const farPos = holdPos.clone().addScaledVector(ev.side, dsRad * 14).addScaledVector(ev.toCam, dsRad * 10);
+      .addScaledVector(ev.toCam, -R * 0.25)
+      .addScaledVector(ev.upDir, R * 0.12);
+    const farPos = targetLocal.clone()
+      .addScaledVector(ev.side, (R + dsRad + R * cfg.stationGap) * 1.45)
+      .addScaledVector(ev.toCam, -(R + dsRad * 18.0))
+      .addScaledVector(ev.upDir, dsRad * 0.65);
 
     // Update star lighting uniform on station shader
     const sunAbs = this.app.solar ? this.app.solar.sunAbs : [0, 0, 0];
@@ -1094,7 +1128,7 @@ export class SpaceDestruction {
         const u = Math.min(1, ev.t / tWarp);
         const ease = 1.0 - Math.pow(1.0 - u, 3.0);
         ev.ds.position.lerpVectors(farPos, holdPos, ease);
-        ev.ds.scale.setScalar(dsRad * (0.25 + ease * 0.75));
+        ev.ds.scale.setScalar(dsRad * (0.04 + ease * 0.96));
         ev.ds.lookAt(targetLocal);
         ev.beamGroup.visible = false;
         ev.meltShell.visible = false;
@@ -1184,9 +1218,12 @@ export class SpaceDestruction {
       ev.flashMat.opacity = 0;
       ev.target.anchor.visible = false;
       this.destroyedKeys.add(ev.target.key);
-      const u = Math.min(1.0, (ev.t - tMelt) / 3.0);
+      const u = Math.min(1.0, (ev.t - tMelt) / 4.0);
+      const easeOut = u * u;
       ev.ds.visible = u < 1.0;
-      ev.ds.position.lerpVectors(holdPos, farPos, u * u);
+      ev.ds.position.lerpVectors(holdPos, farPos, easeOut);
+      ev.ds.scale.setScalar(dsRad * Math.max(0.03, 1.0 - easeOut * 0.97));
+      ev.ds.lookAt(farPos);
     } else if (ev.t < tMelt + 3.0) {
       // DETONATE Phase A: slowly CRACK the planet open with glowing fissures before boom!
       const u = (ev.t - tMelt) / 3.0;
