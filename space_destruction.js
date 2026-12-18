@@ -124,6 +124,10 @@ class DestructionAudio {
     return this.ctx;
   }
   playCharge(dur = 4.0) {
+    if (window.__stellarAudio && window.__stellarAudio.playDeathStarCharge) {
+      window.__stellarAudio.playDeathStarCharge(dur);
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -140,6 +144,10 @@ class DestructionAudio {
     osc.start(now); osc.stop(now + dur + 0.2);
   }
   playBeam(dur = 8.0) {
+    if (window.__stellarAudio && window.__stellarAudio.playDeathStarBeamAndMelt) {
+      window.__stellarAudio.playDeathStarBeamAndMelt(dur);
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -227,6 +235,10 @@ class DestructionAudio {
     osc.start(now); osc.stop(now + 1.3);
   }
   playBlackHole() {
+    if (window.__stellarAudio && window.__stellarAudio.playBlackHoleSwallow) {
+      window.__stellarAudio.playBlackHoleSwallow();
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -247,6 +259,10 @@ class DestructionAudio {
     osc.start(now); osc.stop(now + 6.6);
   }
   playWorm() {
+    if (window.__stellarAudio && window.__stellarAudio.playWormEat) {
+      window.__stellarAudio.playWormEat();
+      return;
+    }
     const ctx = this._ensure(); if (!ctx) return;
     const now = ctx.currentTime;
     // Deep leviathan approach roar
@@ -1207,12 +1223,101 @@ export class SpaceDestruction {
         }
       }
     }
+    // Search ALL nearby/pinned procedural star systems (stars + planets)!
+    if (app.systemViews) {
+      for (const v of app.systemViews.values()) {
+        if (!v || !v.local || !v.system || v.system.isSol) continue;
+        if (v.local.starViews) {
+          for (const sv of v.local.starViews) {
+            const key = sv.spec && sv.spec.key ? sv.spec.key : (`pstar:${v.system.key}:${sv.spec ? sv.spec.name : "s"}`);
+            if (this.destroyedKeys.has(key)) continue;
+            const p = (sv.spec && sv.spec.positionKm) || v.system.positionKm;
+            if (!p) continue;
+            const d = Math.hypot(p[0] - camAbs[0], p[1] - camAbs[1], p[2] - camAbs[2]);
+            if (d < bestD) {
+              bestD = d;
+              best = this._describeTarget({ key, kind: "star", name: (sv.spec && sv.spec.name) || v.system.name || "STAR", _sv: sv, _sys: v.system });
+            }
+          }
+        }
+        if (v.local.bodies) {
+          for (const b of v.local.bodies) {
+            const key = b.record && b.record.key ? b.record.key : (`pbody:${v.system.key}:${b.record ? b.record.name : "p"}`);
+            if (this.destroyedKeys.has(key)) continue;
+            const p = b.absPos || v.system.positionKm;
+            if (!p) continue;
+            const d = Math.hypot(p[0] - camAbs[0], p[1] - camAbs[1], p[2] - camAbs[2]);
+            if (d < bestD) {
+              bestD = d;
+              best = this._describeTarget({ key, kind: "planet", name: (b.record && b.record.name) || "PLANET", _pb: b, _sys: v.system });
+            }
+          }
+        }
+      }
+    }
     return best;
   }
 
   _describeTarget(target) {
     const app = this.app;
-    if (!target || !target.key || !target.key.startsWith("body:")) return null;
+    if (!target || !target.key) return null;
+
+    // Handle procedural stars & planets in other solar systems!
+    if (!target.key.startsWith("body:")) {
+      let sv = target._sv || null;
+      let pb = target._pb || null;
+      let sys = target._sys || null;
+
+      if (!sv && !pb && app.systemViews) {
+        for (const v of app.systemViews.values()) {
+          if (!v || !v.local || !v.system || v.system.isSol) continue;
+          if (v.local.starViews) {
+            const hitS = v.local.starViews.find((s) => s.spec && (s.spec.key === target.key || s.spec.name === target.name));
+            if (hitS) { sv = hitS; sys = v.system; break; }
+          }
+          if (v.local.bodies) {
+            const hitB = v.local.bodies.find((b) => b.record && (b.record.key === target.key || b.record.name === target.name));
+            if (hitB) { pb = hitB; sys = v.system; break; }
+          }
+        }
+      }
+
+      if (sv && sv.anchor) {
+        const rKm = (sv.sphere && sv.sphere.scale && sv.sphere.scale.x > 0) ? sv.sphere.scale.x : (target.radiusKm || 696340);
+        const sc = (sv.spec && sv.spec.starColor) || [1.0, 0.82, 0.45];
+        return {
+          key: target.key,
+          name: ((sv.spec && sv.spec.name) || target.name || "STAR").toUpperCase(),
+          kind: "star",
+          anchor: sv.anchor,
+          sphere: sv.sphere,
+          getAbsPos: () => (sv.spec && sv.spec.positionKm) || (sys && sys.positionKm) || [0, 0, 0],
+          radiusKm: rKm,
+          palette: [sc, [0.25, 0.85, 1.0], [1.0, 0.45, 0.15]],
+        };
+      }
+      if (pb && pb.anchor) {
+        const rKm = (pb.sphere && pb.sphere.scale && pb.sphere.scale.x > 0) ? pb.sphere.scale.x : (target.radiusKm || 6371);
+        const arch = String((pb.record && (pb.record.archetype || pb.record.kind || pb.record.type)) || "").toLowerCase();
+        const isGas = arch.includes("gas") || arch.includes("jupiter") || arch.includes("ice_giant") || arch.includes("giant");
+        const isOcean = arch.includes("ocean") || arch.includes("earth") || arch.includes("terrestrial");
+        const kind = isGas ? "gas" : (isOcean ? "oceanic" : "rocky");
+        const pal = isGas
+          ? [[0.55, 0.62, 0.82], [0.78, 0.72, 0.56], [0.92, 0.88, 0.78]]
+          : (isOcean ? [[0.14, 0.40, 0.78], [0.22, 0.52, 0.22], [0.85, 0.88, 0.92]] : [[0.52, 0.36, 0.26], [0.72, 0.54, 0.40], [0.88, 0.74, 0.58]]);
+        return {
+          key: target.key,
+          name: ((pb.record && pb.record.name) || target.name || "PLANET").toUpperCase(),
+          kind,
+          anchor: pb.anchor,
+          sphere: pb.sphere,
+          getAbsPos: () => pb.absPos || (sys && sys.positionKm) || [0, 0, 0],
+          radiusKm: rKm,
+          palette: pal,
+        };
+      }
+      return null;
+    }
     const bk = target.key.slice(5);
     const isStar = bk === "sun";
     const isMoon = bk === "moon";
@@ -1534,7 +1639,7 @@ export class SpaceDestruction {
       sfxSlash: false, sfxBH: false, sfxWorm: false,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
-      sfxCharge: false, sfxBeam: false, sfxBoom: false,
+      sfxCrack: false, sfxCharge: false, sfxBeam: false, sfxBoom: false,
     };
     if (mode === "sword") {
       const sw = buildSwordMesh();
@@ -1799,6 +1904,13 @@ export class SpaceDestruction {
         }
       }
     }
+    if (this.app.systemViews) {
+      for (const v of this.app.systemViews.values()) {
+        if (!v || !v.local) continue;
+        if (v.local.starViews) v.local.starViews.forEach((sv) => { if (sv.anchor) { sv.anchor.visible = true; sv.anchor.scale.setScalar(1); } });
+        if (v.local.bodies) v.local.bodies.forEach((b) => { if (b.anchor) { b.anchor.visible = true; b.anchor.scale.setScalar(1); } });
+      }
+    }
   }
 
   update(dt, originAbs, inSurface, scaleMode) {
@@ -1819,6 +1931,21 @@ export class SpaceDestruction {
         else if (k.startsWith("body:")) {
           const bk = k.slice(5);
           if (this.app.solar._bodies && this.app.solar._bodies[bk]) this.app.solar._bodies[bk].anchor.visible = false;
+        }
+      }
+    }
+    if (this.app.systemViews && this.destroyedKeys.size > 0) {
+      for (const v of this.app.systemViews.values()) {
+        if (!v || !v.local) continue;
+        if (v.local.starViews) {
+          for (const sv of v.local.starViews) {
+            if (sv.spec && sv.spec.key && this.destroyedKeys.has(sv.spec.key) && sv.anchor) sv.anchor.visible = false;
+          }
+        }
+        if (v.local.bodies) {
+          for (const b of v.local.bodies) {
+            if (b.record && b.record.key && this.destroyedKeys.has(b.record.key) && b.anchor) b.anchor.visible = false;
+          }
         }
       }
     }
@@ -2223,6 +2350,10 @@ export class SpaceDestruction {
       ev.ds.lookAt(farPos);
     } else if (ev.t < tMelt + 3.0) {
       // DETONATE Phase A: slowly CRACK the planet open with glowing fissures before boom!
+      if (!ev.sfxCrack && !this.scrubbing && window.__stellarAudio && window.__stellarAudio.playCrackBuildUp) {
+        ev.sfxCrack = true;
+        window.__stellarAudio.playCrackBuildUp(3.0);
+      }
       const u = (ev.t - tMelt) / 3.0;
       ev.ds.visible = false;
       ev.beamGroup.visible = false;
