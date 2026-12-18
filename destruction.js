@@ -513,8 +513,12 @@ export class DestructionSystem {
   }
 
   _detonate(up, def, scaleMul = 1.0) {
-    this._carveCrater(up, def, scaleMul);
     this._spawnComicExplosion(up, def, scaleMul);
+    try {
+      this._carveCrater(up, def, scaleMul);
+    } catch (err) {
+      console.error("Crater carve error:", err);
+    }
   }
 
   update(dt) {

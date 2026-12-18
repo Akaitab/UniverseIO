@@ -548,10 +548,10 @@ export class CubeSphereLOD {
     for (const [key, info] of desired.entries()) {
       const um = 0.5 * (info.u0 + info.u1);
       const vm = 0.5 * (info.v0 + info.v1);
-      const b = FACE_BASIS[info.face];
-      let cx = b.n[0] + um * b.u[0] + vm * b.v[0];
-      let cy = b.n[1] + um * b.u[1] + vm * b.v[1];
-      let cz = b.n[2] + um * b.u[2] + vm * b.v[2];
+      const [rVec, uVec, nVec] = FACE_BASIS[info.face];
+      let cx = nVec[0] + um * rVec[0] + vm * uVec[0];
+      let cy = nVec[1] + um * rVec[1] + vm * uVec[1];
+      let cz = nVec[2] + um * rVec[2] + vm * uVec[2];
       const cl = Math.hypot(cx, cy, cz) || 1;
       cx /= cl; cy /= cl; cz /= cl;
       const chunkAng = Math.max(0.08, (info.u1 - info.u0) * 0.85);
