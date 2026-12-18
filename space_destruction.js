@@ -218,6 +218,26 @@ class DestructionAudio {
     osc.connect(og); og.connect(ctx.destination);
     osc.start(now); osc.stop(now + 1.3);
   }
+  playBlackHole() {
+    const ctx = this._ensure(); if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(68, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 5.5);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(190, now);
+    lp.frequency.linearRampToValueAtTime(420, now + 3.8);
+    lp.frequency.exponentialRampToValueAtTime(80, now + 6.2);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 1.2);
+    g.gain.linearRampToValueAtTime(0.14, now + 4.2);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 6.5);
+    osc.connect(lp); lp.connect(g); g.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 6.6);
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -757,6 +777,112 @@ function buildSwordMesh() {
   return group;
 }
 
+
+const ACCRETION_VERT = `
+  varying vec2 vPos;
+  void main() {
+    vPos = position.xy;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const ACCRETION_FRAG = `
+  uniform float uTime;
+  uniform float uIntensity;
+  varying vec2 vPos;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.1);
+    return fract(p.x * p.y);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+
+  void main() {
+    float r = length(vPos);
+    float ang = atan(vPos.y, vPos.x);
+    float n1 = noise(vec2(r * 4.2 - uTime * 1.4, ang * 2.5 + uTime * 2.2));
+    float n2 = noise(vec2(r * 8.5 + uTime * 0.8, ang * 5.0 - uTime * 3.1));
+    float swirl = n1 * 0.65 + n2 * 0.35;
+
+    float ringMask = smoothstep(0.98, 1.28, r) * smoothstep(3.4, 1.65, r);
+    float innerHot = exp(-pow((r - 1.18) * 3.2, 2.0));
+
+    vec3 cWhite = vec3(1.0, 0.98, 0.88);
+    vec3 cGold  = vec3(1.0, 0.58, 0.14);
+    vec3 cDeep  = vec3(0.75, 0.14, 0.28);
+
+    vec3 col = mix(cDeep, cGold, smoothstep(2.9, 1.3, r) * (0.55 + swirl * 0.7));
+    col = mix(col, cWhite, innerHot * 0.95);
+    float alpha = clamp((ringMask * (0.45 + swirl * 0.85) + innerHot * 0.9) * uIntensity, 0.0, 1.0);
+    if (alpha < 0.02) discard;
+    gl_FragColor = vec4(col * 1.35, alpha);
+  }
+`;
+
+function buildBlackHoleMesh() {
+  // Normalized unit radius event horizon (r = 1.0)
+  const group = new THREE.Group();
+  group.frustumCulled = false;
+
+  // Pitch-black event horizon sphere
+  const horizon = new THREE.Mesh(
+    new THREE.SphereGeometry(1.0, 36, 26),
+    new THREE.MeshBasicMaterial({ color: 0x000000, depthWrite: true })
+  );
+  horizon.frustumCulled = false;
+  horizon.renderOrder = 30;
+  group.add(horizon);
+
+  // Blazing thin photon ring around horizon
+  const photonMat = new THREE.MeshBasicMaterial({
+    color: 0xffd088,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const photonRing = new THREE.Mesh(new THREE.RingGeometry(0.99, 1.24, 56), photonMat);
+  photonRing.frustumCulled = false;
+  photonRing.renderOrder = 31;
+  group.add(photonRing);
+
+  // Swirling relativistic accretion disk
+  const diskMat = new THREE.ShaderMaterial({
+    vertexShader: ACCRETION_VERT,
+    fragmentShader: ACCRETION_FRAG,
+    uniforms: { uTime: { value: 0 }, uIntensity: { value: 1.0 } },
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const disk = new THREE.Mesh(new THREE.RingGeometry(0.96, 3.4, 64, 1), diskMat);
+  disk.rotation.x = Math.PI * 0.41;
+  disk.rotation.y = 0.24;
+  disk.frustumCulled = false;
+  disk.renderOrder = 29;
+  group.add(disk);
+
+  // Vertical gravitational lensing arc behind event horizon (Interstellar vibe!)
+  const lensDisk = new THREE.Mesh(new THREE.RingGeometry(1.02, 2.55, 56, 1), diskMat);
+  lensDisk.frustumCulled = false;
+  lensDisk.renderOrder = 28;
+  group.add(lensDisk);
+
+  group.userData = { diskMat, photonRing, photonMat, disk, lensDisk };
+  return group;
+}
+
 export class SpaceDestruction {
   constructor(app) {
     this.app = app;
@@ -822,6 +948,9 @@ export class SpaceDestruction {
     const swBtn = mkBtn("SWORD", "rgba(16,46,84,0.92)", "rgba(95,215,255,0.7)", "#d8f6ff");
     swBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerSword(); });
 
+    const bhBtn = mkBtn("BLACK HOLE", "rgba(22,10,36,0.94)", "rgba(255,155,75,0.75)", "#ffe3b8");
+    bhBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerBlackHole(); });
+
     const rstBtn = mkBtn("RESET", "rgba(24,36,56,0.92)", "rgba(120,175,255,0.5)", "#d4e8ff");
     rstBtn.addEventListener("click", (e) => { e.stopPropagation(); this.resetAll(); });
 
@@ -829,10 +958,11 @@ export class SpaceDestruction {
       dsBtn.style.outline = this.activeWeapon === "deathstar" ? "2px solid #fff3a6" : "none";
       exBtn.style.outline = this.activeWeapon === "detonate" ? "2px solid #fff3a6" : "none";
       swBtn.style.outline = this.activeWeapon === "sword" ? "2px solid #fff3a6" : "none";
+      bhBtn.style.outline = this.activeWeapon === "blackhole" ? "2px solid #fff3a6" : "none";
     };
     this._updateSpaceWeaponUI = updateUI;
     updateUI();
-    row.append(dsBtn, exBtn, swBtn, rstBtn);
+    row.append(dsBtn, exBtn, swBtn, bhBtn, rstBtn);
     wrap.appendChild(row);
 
     // Collapsible Phase 6 DEBUG panel with timeline scrub + all tunables
@@ -988,6 +1118,8 @@ export class SpaceDestruction {
     if (ev.sliceDisk) this.scene.remove(ev.sliceDisk);
     if (ev.swordGroup) this.scene.remove(ev.swordGroup);
     if (ev.halvesGroup) this.scene.remove(ev.halvesGroup);
+    if (ev.bhGroup) this.scene.remove(ev.bhGroup);
+    if (ev.spaghGroup) this.scene.remove(ev.spaghGroup);
     if (ev.target && ev.target.sphere && ev.target.sphere.material) {
       const sm = ev.target.sphere.material;
       if (sm.uniforms && sm.uniforms.uSliceOn) sm.uniforms.uSliceOn.value = 0.0;
@@ -1253,7 +1385,8 @@ export class SpaceDestruction {
       toCam, side, upDir, farOffset,
       swordGroup: null, halvesGroup: null, slashArc: null, slashArcMat: null,
       halfA: null, halfB: null, halfAMats: [], halfBMats: [],
-      sfxSlash: false,
+      bhGroup: null, spaghGroup: null, spaghMesh: null, spaghStreams: [], bhOffset: null,
+      sfxSlash: false, sfxBH: false,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
       sfxCharge: false, sfxBeam: false, sfxBoom: false,
@@ -1302,7 +1435,7 @@ export class SpaceDestruction {
         } else {
           // Sun / MeshBasicMaterial bodies: build a TRUE half-sphere geometry along the exact YZ cut seam!
           // (x <= 0 for Left, x >= 0 for Right — NEVER makes two full suns!)
-          const phiStart = isRight ? -Math.PI * 0.5 : Math.PI * 0.5;
+          const phiStart = isRight ? Math.PI * 0.5 : -Math.PI * 0.5;
           const halfGeo = new THREE.SphereGeometry(R, 48, 28, phiStart, Math.PI, 0, Math.PI);
           mesh = new THREE.Mesh(halfGeo, matClone);
         }
@@ -1358,10 +1491,65 @@ export class SpaceDestruction {
       this.activeEvent.slashArcMat = arcMat;
       this.activeEvent.t = 0;
     }
+    if (mode === "blackhole") {
+      const bh = buildBlackHoleMesh();
+      bh.frustumCulled = false;
+      this.scene.add(bh);
+
+      // Spaghettified real-textured target group!
+      const spaghGroup = new THREE.Group();
+      spaghGroup.frustumCulled = false;
+      const srcSphere = target.sphere;
+      const srcGeo = srcSphere && srcSphere.geometry ? srcSphere.geometry : new THREE.SphereGeometry(1, 48, 32);
+      const srcMat = srcSphere && srcSphere.material ? srcSphere.material.clone() : new THREE.MeshBasicMaterial({ color: 0xffaa44 });
+      srcMat.transparent = true;
+      srcMat.side = THREE.DoubleSide;
+      const spaghMesh = new THREE.Mesh(srcGeo, srcMat);
+      spaghMesh.scale.setScalar(R);
+      spaghMesh.frustumCulled = false;
+      spaghGroup.add(spaghMesh);
+
+      // 18 swirling real-textured spaghetti stream ribbons pulled straight into the black hole!
+      const streams = [];
+      const pc = target.palette[1] || [0.9, 0.7, 0.4];
+      const streamColor = new THREE.Color(pc[0], pc[1], pc[2]);
+      for (let i = 0; i < 18; i++) {
+        const sMat = srcSphere && srcSphere.material && srcSphere.material.map
+          ? new THREE.MeshBasicMaterial({ map: srcSphere.material.map, color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false })
+          : new THREE.MeshBasicMaterial({ color: streamColor.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.25), transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+        const sGeo = new THREE.CylinderGeometry(R * (0.015 + rng() * 0.03), R * 0.004, R * 2.2, 8, 1);
+        sGeo.rotateX(Math.PI / 2);
+        const sMesh = new THREE.Mesh(sGeo, sMat);
+        sMesh.frustumCulled = false;
+        sMesh.visible = false;
+        spaghGroup.add(sMesh);
+        streams.push({
+          mesh: sMesh,
+          mat: sMat,
+          phase: rng() * TAU,
+          radius: R * (0.18 + rng() * 0.65),
+          speed: 1.6 + rng() * 2.4,
+        });
+      }
+
+      this.scene.add(spaghGroup);
+
+      // Spawn the black hole offset slightly upper-right of the target so you see the full pull!
+      const bhOffset = new THREE.Vector3()
+        .addScaledVector(side.clone().negate(), R * 2.9)
+        .addScaledVector(upDir, R * 0.9);
+
+      this.activeEvent.bhGroup = bh;
+      this.activeEvent.spaghGroup = spaghGroup;
+      this.activeEvent.spaghMesh = spaghMesh;
+      this.activeEvent.spaghStreams = streams;
+      this.activeEvent.bhOffset = bhOffset;
+      this.activeEvent.t = 0;
+    }
   }
 
   cycleWeapon() {
-    const order = ["deathstar", "detonate", "sword"];
+    const order = ["deathstar", "detonate", "sword", "blackhole"];
     const i = order.indexOf(this.activeWeapon);
     this.activeWeapon = order[(i + 1) % order.length];
     if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
@@ -1370,7 +1558,16 @@ export class SpaceDestruction {
   useWeapon() {
     if (this.activeWeapon === "deathstar") this.triggerDeathStar();
     else if (this.activeWeapon === "sword") this.triggerSword();
+    else if (this.activeWeapon === "blackhole") this.triggerBlackHole();
     else this.triggerDetonate();
+  }
+
+  triggerBlackHole() {
+    this.activeWeapon = "blackhole";
+    if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
+    const t = this._resolveTarget();
+    if (!t) return;
+    this._createEvent(t, "blackhole");
   }
 
   triggerSword() {
@@ -1477,6 +1674,89 @@ export class SpaceDestruction {
     ev.ds.userData.hullMat.uniforms.uGlow.value = cfg.glowIntensity;
 
     // Pure function of event time `ev.t`:
+    if (ev.mode === "blackhole") {
+      ev.ds.visible = false;
+      ev.beamGroup.visible = false;
+      ev.meltShell.visible = false;
+      ev.sliceDisk.visible = false;
+      ev.crackShell.visible = false;
+      ev.shockShell.visible = false;
+      const tBH = ev.t;
+      const bh = ev.bhGroup;
+      const sg = ev.spaghGroup;
+      const sm = ev.spaghMesh;
+      if (bh && sg && sm && ev.bhOffset) {
+        if (!ev.sfxBH && !this.scrubbing) { ev.sfxBH = true; this.audio.playBlackHole(); }
+        const bhPos = targetLocal.clone().add(ev.bhOffset);
+        const pullDir = new THREE.Vector3().subVectors(bhPos, targetLocal).normalize();
+        const qPull = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), pullDir);
+        const qCam = this.app.camera.quaternion;
+
+        bh.position.copy(bhPos);
+        bh.userData.diskMat.uniforms.uTime.value = tBH;
+        bh.userData.photonRing.quaternion.copy(qCam);
+        bh.userData.lensDisk.quaternion.copy(qCam);
+
+        if (tBH < 1.8) {
+          // Phase 1: Black hole spawns from tiny speck -> grows massive!
+          const u = Math.min(1, tBH / 1.8);
+          const ease = 1.0 - Math.pow(1.0 - u, 3.0);
+          bh.visible = true;
+          bh.scale.setScalar(R * (0.015 + ease * 1.15));
+          bh.userData.diskMat.uniforms.uIntensity.value = 0.65 + ease * 0.6;
+          ev.target.anchor.visible = true;
+          sg.visible = false;
+          ev.flashMat.opacity = 0;
+        } else if (tBH < 5.8) {
+          // Phase 2: Real-textured spaghettification! Stretches into a long thin noodle into the horizon!
+          const u = (tBH - 1.8) / 4.0;
+          const easeIn = u * u * (2.2 - 1.2 * u);
+          bh.visible = true;
+          bh.scale.setScalar(R * (1.16 + Math.sin(u * Math.PI) * 0.22));
+          bh.userData.diskMat.uniforms.uIntensity.value = 1.15 + u * 0.65;
+          ev.target.anchor.visible = false;
+          this.destroyedKeys.add(ev.target.key);
+
+          sg.visible = true;
+          sg.position.copy(targetLocal).lerp(bhPos, Math.pow(u, 1.35));
+          sg.quaternion.copy(qPull);
+
+          // Extreme tidal stretch along pull axis (Z) & pinch perpendicular (X, Y)
+          const stretch = 1.0 + Math.pow(u, 0.85) * 6.5;
+          const pinch = Math.max(0.06, 1.0 - Math.pow(u, 0.72) * 0.94);
+          sm.scale.set(R * pinch, R * pinch, R * stretch);
+          sm.visible = u < 0.96;
+
+          // Swirling real-textured spaghetti stream ribbons spiraling straight into the black hole!
+          for (const st of ev.spaghStreams) {
+            const p = (u * st.speed + st.phase * 0.15) % 1.0;
+            st.mesh.visible = u > 0.08 && u < 0.97;
+            const ang = st.phase + tBH * 4.5 + p * 5.0;
+            const rad = st.radius * (1.0 - p * 0.92) * (1.0 - u * 0.35);
+            const zLocal = (1.0 - p) * (-R * 2.2);
+            st.mesh.position.set(Math.cos(ang) * rad, Math.sin(ang) * rad, zLocal);
+            st.mesh.rotation.z = ang;
+            st.mesh.scale.set(1, 1, 0.5 + (1.0 - p) * 1.4);
+            st.mat.opacity = Math.sin(p * Math.PI) * Math.min(1, u * 3.0) * 0.9;
+          }
+          ev.flashMat.opacity = Math.max(0, (u - 0.78) * 2.2);
+          ev.flash.scale.setScalar(R * (1.5 + u * 2.5));
+        } else {
+          // Phase 3: Target completely swallowed — black hole shrinks down to nothing!
+          const u = Math.min(1, (tBH - 5.8) / 2.4);
+          const shrink = Math.max(0.001, 1.0 - Math.pow(u, 1.8));
+          ev.target.anchor.visible = false;
+          this.destroyedKeys.add(ev.target.key);
+          sg.visible = false;
+          bh.visible = u < 0.99;
+          bh.scale.setScalar(R * 1.16 * shrink);
+          bh.userData.diskMat.uniforms.uIntensity.value = shrink * 1.6;
+          ev.flash.scale.setScalar(R * (3.2 * shrink));
+          ev.flashMat.opacity = Math.max(0, (1.0 - u * 2.2) * 0.65);
+        }
+      }
+      return;
+    }
     if (ev.mode === "sword") {
       ev.ds.visible = false;
       ev.beamGroup.visible = false;
