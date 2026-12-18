@@ -2213,6 +2213,7 @@ export class UniverseSandbox {
       }
     });
     window.addEventListener("wheel", (e) => {
+      if (this.surface) { e.preventDefault(); this.surface.setWalkSpeed(this.surface.walkSpeed * (e.deltaY < 0 ? 1.25 : 0.80)); return; }
       if (!this.mouseCaptured && e.target?.closest?.(".hud-interactive")) return;
       this.rig.nudgeSpeed(e.deltaY < 0 ? 1.0 : -1.0);
     }, { passive: true });
@@ -2237,6 +2238,8 @@ export class UniverseSandbox {
         else document.exitPointerLock?.();
       } else if (k === "v") this.toggleDynamicSpeed();
       else if (k === "l") this.landOnPlanet();
+      else if (this.surface && k === "]") this.surface.setWalkSpeed(this.surface.walkSpeed + (this.surface.walkSpeed >= 20 ? 10 : 3));
+      else if (this.surface && k === "[") this.surface.setWalkSpeed(this.surface.walkSpeed - (this.surface.walkSpeed > 20 ? 10 : 3));
       else if (k === "h") this.goHome();
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
     });

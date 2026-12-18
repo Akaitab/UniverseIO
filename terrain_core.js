@@ -188,6 +188,7 @@ export function createTerrainConfig(profile) {
   const isEarth = Boolean(profile.isEarth || (profile.name === "Earth" && seed === 3033));
   const isMoon = Boolean(profile.name === "Moon" && seed === 5055);
   const isMercury = Boolean(profile.name === "Mercury" && seed === 1011);
+  const isMars = Boolean(profile.name === "Mars" && seed === 4044);
   const rng = mulberry32(seed + 7777);
 
   const archRoll = rng();
@@ -224,7 +225,8 @@ export function createTerrainConfig(profile) {
   const plainsSlopeFactor = 0.012 + rng() * 0.014;   // 0.01 - 0.03
   const hillSlopeFactor = 0.06 + rng() * 0.07;       // 0.05 - 0.15
   let mountainSlopeFactor = 0.0;
-  if (archetype === "mountainous") mountainSlopeFactor = 0.20 + rng() * 0.08;      // broad natural alpine ranges
+  if (isMars) mountainSlopeFactor = 0.34 + rng() * 0.06;                           // taller dramatic Mars peaks
+  else if (archetype === "mountainous") mountainSlopeFactor = 0.20 + rng() * 0.08; // broad natural alpine ranges
   else if (archetype === "oceanic_mixed") mountainSlopeFactor = 0.18 + rng() * 0.06;
   else if (archetype === "glacial_ridges") mountainSlopeFactor = 0.19 + rng() * 0.06;
 

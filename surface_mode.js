@@ -441,40 +441,50 @@ export class SurfaceWorld {
   }
 
   _buildGasCloudDeck() {
-    // High drifting storm cloud ceiling overhead for gas giants
+    // Seamless toroidal-wrapped cloud texture on a curved upper sky dome
+    // (eliminates the flat tiled square ceiling edges!)
+    const size = 256;
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 256;
+    c.width = size; c.height = size;
     const ctx = c.getContext("2d");
     const rng = mulberry32(this.seed + 606);
-    ctx.clearRect(0, 0, 256, 256);
-    for (let i = 0; i < 48; i++) {
-      const x = rng() * 256, y = rng() * 256, r = 24 + rng() * 54;
-      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    ctx.clearRect(0, 0, size, size);
+    for (let i = 0; i < 42; i++) {
+      const cx = rng() * size, cy = rng() * size, r = 28 + rng() * 48;
       const col = this.pal[i % 2 === 0 ? 2 : 3];
       const rgb = `${Math.round(col[0]*255)},${Math.round(col[1]*255)},${Math.round(col[2]*255)}`;
-      g.addColorStop(0, `rgba(${rgb},0.30)`);
-      g.addColorStop(1, `rgba(${rgb},0.0)`);
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      // Stamp across toroidal wraps so UV repeat has ZERO visible seams
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = cx + ox, y = cy + oy;
+          if (x + r < 0 || x - r > size || y + r < 0 || y - r > size) continue;
+          const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+          g.addColorStop(0, `rgba(${rgb},0.22)`);
+          g.addColorStop(0.55, `rgba(${rgb},0.08)`);
+          g.addColorStop(1, `rgba(${rgb},0.0)`);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, TAU);
+          ctx.fill();
+        }
+      }
     }
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(3, 3);
+    tex.repeat.set(3, 2);
     this._gasCloudTex = tex;
 
-    const geo = new THREE.PlaneGeometry(900, 900);
-    geo.rotateX(Math.PI * 0.5);
-    const mat = new THREE.MeshBasicMaterial({
+    const domeGeo = new THREE.SphereGeometry(1220, 32, 16, 0, TAU, 0, Math.PI * 0.48);
+    const domeMat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.55,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.BackSide,
       fog: true,
     });
-    const deck = new THREE.Mesh(geo, mat);
-    deck.position.y = 62;
-    this.scene.add(deck);
+    const dome = new THREE.Mesh(domeGeo, domeMat);
+    this.scene.add(dome);
   }
 
   _buildSkyRings(rings) {
@@ -523,9 +533,10 @@ export class SurfaceWorld {
       fog: false,
     });
     const skyRing = new THREE.Mesh(rGeo, rMat);
-    skyRing.position.set(0, -160, 0);
-    skyRing.rotation.x = Math.PI * 0.5 - ((rings.tiltDeg || 24) * Math.PI) / 180.0;
-    skyRing.rotation.z = 0.25;
+    skyRing.position.set(0, -24, 0);
+    const elevDeg = Math.min(68, Math.max(40, (rings.tiltDeg || 24) + 22));
+    skyRing.rotation.x = Math.PI * 0.5 - (elevDeg * Math.PI) / 180.0;
+    skyRing.rotation.z = 0.22;
     this.scene.add(skyRing);
   }
 
@@ -936,6 +947,29 @@ export class SurfaceWorld {
       body.appendChild(row);
     };
 
+    // Walk speed slider (1 - 100 m/s) always available on surface
+    {
+      const row = document.createElement("label");
+      row.style.cssText = "display:block;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(110,170,255,0.2);";
+      const valSpan = document.createElement("span");
+      valSpan.style.float = "right";
+      valSpan.textContent = `${this.walkSpeed.toFixed(0)} m/s`;
+      row.innerHTML = `<span>Walk Speed (Scroll)</span>`;
+      row.appendChild(valSpan);
+      const inp = document.createElement("input");
+      inp.type = "range"; inp.min = 1; inp.max = 100; inp.step = 1; inp.value = this.walkSpeed;
+      inp.style.cssText = "width:100%;margin-top:2px;";
+      inp.addEventListener("input", (e) => {
+        e.stopPropagation();
+        this.walkSpeed = parseFloat(inp.value);
+        valSpan.textContent = `${this.walkSpeed.toFixed(0)} m/s`;
+      });
+      row.appendChild(inp);
+      body.appendChild(row);
+      this._speedSliderEl = inp;
+      this._speedValEl = valSpan;
+    }
+
     if (!this.isGas) {
       addSlider("Mountain Slope", "mountainSlopeFactor", 0.0, 0.45, 0.02);
       addSlider("Max Slope (°)", "maxSlopeDeg", 18, 55, 1);
@@ -980,6 +1014,12 @@ export class SurfaceWorld {
     this._terrainMesh.geometry.dispose();
     this._terrainMesh.geometry = geo;
     this._computeDebugMetrics();
+  }
+
+  setWalkSpeed(speed) {
+    this.walkSpeed = Math.max(1.0, Math.min(100.0, speed));
+    if (this._speedSliderEl) this._speedSliderEl.value = this.walkSpeed;
+    if (this._speedValEl) this._speedValEl.textContent = `${this.walkSpeed.toFixed(0)} m/s`;
   }
 
   queueJump() {
