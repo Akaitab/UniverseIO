@@ -267,8 +267,8 @@ export function createTerrainConfig(profile) {
     erosionK: 0.90 + rng() * 0.50,
 
     // PART A.4: Smooth slope limiter (default ~35°, local patches up to 55°)
-    maxSlopeDeg: 35.0,
-    localCliffDeg: 55.0,
+    maxSlopeDeg: 44.0,
+    localCliffDeg: 62.0,
     slopeLimitSoftness: 0.45,
 
     // PART A.5: Range frequencies & large isotropic domain warp (~0.5 of mountain wavelength)
@@ -294,7 +294,7 @@ export function createTerrainConfig(profile) {
     detailOctaves: 2,
 
     // Sea-level offset in radians (Earth: balanced green continents + blue oceans)
-    baseOffset: kind === "oceanic" ? -0.012 : 0.0,
+    baseOffset: kind === "oceanic" ? -0.004 : 0.0,
 
     // PART B: Realistic Mars-style simple & complex craters (BIG craters first!)
     craterDensity,
@@ -399,12 +399,12 @@ export function sampleCraters3D(cfg, dx, dy, dz, minRadius = 0.0) {
           const age = hash3Unit(cx, cy, cz, scaleSeed + 97);
           const diam = radius * 2.0;
 
-          // Simple: depth ~0.2 * diam; Complex: shallower ~0.05-0.1 * diam
+          // Bold Mars-style crater relief (deep crisp terraced bowls matching reference photo)
           const rawDepth = isComplex
-            ? diam * (0.055 + 0.045 * (1.0 - clamp01((radius - cfg.craterTransitionRadius) / 0.14)))
-            : diam * 0.20;
-          const depth = rawDepth * (1.0 - age * 0.50);
-          const rimH = diam * 0.04 * (1.0 - age * 0.62) * (1.0 + 0.22 * angleNoise(angle, 5, cSeed + 11));
+            ? diam * (0.14 + 0.08 * (1.0 - clamp01((radius - cfg.craterTransitionRadius) / 0.14)))
+            : diam * 0.28;
+          const depth = rawDepth * (1.0 - age * 0.40);
+          const rimH = diam * 0.085 * (1.0 - age * 0.52) * (1.0 + 0.24 * angleNoise(angle, 5, cSeed + 11));
 
           const floorR = isComplex ? 0.55 : 0.22;
           let localBowl = 0.0;
@@ -583,7 +583,7 @@ function _sampleRawInfo(cfg, dx, dy, dz, vertexSpacing = 0.0) {
       rFreq *= cfg.lacunarity;
     }
     if (rNorm > 1e-6) {
-      ridgeSum = (ridgeSum / rNorm) * (baseWl * cfg.mountainSlopeFactor * 1.45);
+      ridgeSum = (ridgeSum / rNorm) * (baseWl * cfg.mountainSlopeFactor * 2.85);
     }
   }
   const maskBase = Math.pow(mountainMask, 1.5);
@@ -708,18 +708,22 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     if (slope > 0.14) rgb = lerpRgb(rgb, pal[0], clamp01((slope - 0.14) * 2.2) * 0.70);
   }
 
-  // Crater walls: darker streaks running down slope
+  // Crater walls: dramatic vertical dust/rust gully streaks matching Mars reference photo
   if (info.craterWall > 0.02) {
-    rgb = lerpRgb(rgb, [pal[0][0] * 0.85, pal[0][1] * 0.80, pal[0][2] * 0.78], info.craterWall * 0.45);
+    const streak = fbm3DSigned(nx * 28.0, ny * 28.0, nz * 28.0, cfg.seed + 1777, 2);
+    const paleDust = [Math.min(1, pal[3][0] * 1.12), Math.min(1, pal[3][1] * 1.08), Math.min(1, pal[3][2] * 1.04)];
+    const darkRust = [pal[0][0] * 0.58, pal[0][1] * 0.46, pal[0][2] * 0.38];
+    const wallCol = streak > 0.08 ? lerpRgb(rgb, paleDust, 0.58) : lerpRgb(rgb, darkRust, 0.68);
+    rgb = lerpRgb(rgb, wallCol, info.craterWall * 0.78);
   }
-  // Crater floor: distinct darker/smoother albedo
+  // Crater floor: distinct darker/smoother basin floor
   if (info.craterFloor > 0.02) {
-    rgb = lerpRgb(rgb, [pal[0][0] * 0.92, pal[0][1] * 0.88, pal[0][2] * 0.86], info.craterFloor * 0.42);
+    rgb = lerpRgb(rgb, [pal[0][0] * 0.82, pal[0][1] * 0.76, pal[0][2] * 0.72], info.craterFloor * 0.52);
   }
-  // Crater rim & fresh ejecta: lighter & slightly warmer
-  const warmLight = [Math.min(1, pal[3][0] * 1.06), Math.min(1, pal[3][1] * 1.02), pal[3][2] * 0.94];
+  // Crater rim & fresh ejecta: crisp bright pale-warm ring
+  const warmLight = [Math.min(1, pal[3][0] * 1.10), Math.min(1, pal[3][1] * 1.06), pal[3][2] * 0.98];
   if (info.craterRim > 0.02) {
-    rgb = lerpRgb(rgb, warmLight, info.craterRim * 0.50);
+    rgb = lerpRgb(rgb, warmLight, info.craterRim * 0.68);
   }
   if (info.ejectaRay > 0.02) {
     rgb = lerpRgb(rgb, warmLight, info.ejectaRay * 0.30);

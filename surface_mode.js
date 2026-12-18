@@ -332,10 +332,6 @@ export class SurfaceWorld {
 
     const h0 = this.sampleHeight(0, 0);
     this.pos.set(0, Math.max(h0, this.oceanY + 1.0) + this.eyeHeight + 0.4, 0);
-    if (this._gasCloudTex) {
-      this._gasCloudTex.offset.x = (this._gasCloudTex.offset.x + dt * 0.018) % 1.0;
-      this._gasCloudTex.offset.y = (this._gasCloudTex.offset.y + dt * 0.007) % 1.0;
-    }
     this._buildDebugPanel();
     this._syncCamera();
   }
@@ -1037,6 +1033,10 @@ export class SurfaceWorld {
       this.grounded = false;
     }
 
+    if (this._gasCloudTex) {
+      this._gasCloudTex.offset.x = (this._gasCloudTex.offset.x + dt * 0.018) % 1.0;
+      this._gasCloudTex.offset.y = (this._gasCloudTex.offset.y + dt * 0.007) % 1.0;
+    }
     this._syncCamera();
 
     // Update Phase 5 Cube-Sphere Quadtree LOD around the camera
