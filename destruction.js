@@ -345,8 +345,14 @@ export class DestructionSystem {
       this.world.syncOceanBlasts();
     }
     if (!cfg.isGas) {
-      if (this.world.lod.rebuildNear) {
-        this.world.lod.rebuildNear(this.world.pos, up.x, up.y, up.z, def.craterR * scaleMul);
+      if (this.world.lod.deformBlast) {
+        this.world.lod.deformBlast(
+          up.x, up.y, up.z,
+          def.craterR * scaleMul,
+          def.depth * scaleMul,
+          def.rimH * scaleMul,
+          Boolean(cfg.isEarth)
+        );
       } else {
         this.world.lod.rebuildAll(this.world.pos);
       }

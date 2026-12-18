@@ -572,6 +572,107 @@ export class CubeSphereLOD {
     }
   }
 
+
+  /**
+   * Instant 1-frame crater carving directly on mounted chunk BufferGeometries.
+   * Zero main-thread noise freeze and zero waiting on the Web Worker — matches
+   * the exact bowl/rim/color math in applyBlastCraters() so the player never
+   * falls underneath an un-updated ground mesh!
+   */
+  deformBlast(dirX, dirY, dirZ, blastR, depth, rimH, isEarth) {
+    const affectAng = blastR * 2.15;
+    const cosAffect = Math.cos(Math.min(Math.PI, affectAng));
+    const hScale = this.heightScale;
+
+    for (const [key, mesh] of this.meshes.entries()) {
+      const geo = mesh.geometry;
+      const bs = geo.boundingSphere;
+      if (bs) {
+        const bl = Math.hypot(bs.center.x, bs.center.y, bs.center.z) || 1;
+        const bDot = (bs.center.x * dirX + bs.center.y * dirY + bs.center.z * dirZ) / bl;
+        const bAng = Math.min(Math.PI, bs.radius / Math.max(1, this.radius));
+        if (bDot < Math.cos(Math.min(Math.PI, affectAng + bAng + 0.05))) continue;
+      }
+
+      const posAttr = geo.attributes.position;
+      const colAttr = geo.attributes.color;
+      if (!posAttr || !colAttr) continue;
+      const pos = posAttr.array;
+      const col = colAttr.array;
+      let touched = false;
+
+      for (let i = 0; i < pos.length; i += 3) {
+        const px = pos[i], py = pos[i + 1], pz = pos[i + 2];
+        const rLen = Math.hypot(px, py, pz) || 1;
+        const vx = px / rLen, vy = py / rLen, vz = pz / rLen;
+        const dot = vx * dirX + vy * dirY + vz * dirZ;
+        if (dot < cosAffect) continue;
+
+        const ang = Math.acos(Math.max(-1, Math.min(1, dot)));
+        const d = ang / blastR;
+        let dh = 0;
+        let bm = 0, br = 0;
+        if (d < 1.0) {
+          const ff = Math.min(1.0, (1.0 - d * d) * 1.45);
+          dh -= depth * ff * ff;
+          bm = Math.min(1.0, (1.0 - d) * 2.2);
+        } else if (d < 2.1) {
+          const t = (d - 1.0) / 1.1;
+          const rim = Math.exp(-Math.pow((d - 1.06) / 0.24, 2.0)) * (1.0 - t * 0.5);
+          dh += rimH * rim;
+          br = rim * 0.9;
+        }
+        if (d >= 0.85 && d < 1.45) {
+          dh += rimH * 0.45 * Math.exp(-Math.pow((d - 1.02) / 0.16, 2.0));
+        }
+
+        if (dh !== 0) {
+          const newR = Math.max(10, rLen + dh * hScale);
+          const sc = newR / rLen;
+          pos[i] = px * sc;
+          pos[i + 1] = py * sc;
+          pos[i + 2] = pz * sc;
+          touched = true;
+        }
+
+        if (bm > 0.01 || br > 0.02) {
+          let r = col[i], g = col[i + 1], b = col[i + 2];
+          if (bm > 0.01) {
+            const k = isEarth ? Math.min(1.0, bm * 1.65) : bm * 0.88;
+            const dr = isEarth ? 0.34 : 0.08;
+            const dg = isEarth ? 0.23 : 0.065;
+            const db = isEarth ? 0.13 : 0.055;
+            r += (dr - r) * k; g += (dg - g) * k; b += (db - b) * k;
+            if (bm > 0.65) {
+              const dk = Math.min(1.0, (bm - 0.65) * (isEarth ? 2.1 : 1.6));
+              const er = isEarth ? 0.20 : 0.32;
+              const eg = isEarth ? 0.13 : 0.10;
+              const eb = isEarth ? 0.075 : 0.02;
+              r += (er - r) * dk; g += (eg - g) * dk; b += (eb - b) * dk;
+            }
+          }
+          if (br > 0.02) {
+            const rk = Math.min(1.0, br * (isEarth ? 0.85 : 0.65));
+            const rr = isEarth ? 0.46 : 0.16;
+            const rg = isEarth ? 0.34 : 0.13;
+            const rb = isEarth ? 0.22 : 0.10;
+            r += (rr - r) * rk; g += (rg - g) * rk; b += (rb - b) * rk;
+          }
+          col[i] = r; col[i + 1] = g; col[i + 2] = b;
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        this.cache.delete(key);
+      }
+    }
+  }
+
   update(camLocalPos) {
     const desired = this._collectDesired(camLocalPos);
     this._desiredKeys = new Set(desired.keys());
