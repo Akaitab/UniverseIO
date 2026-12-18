@@ -61,6 +61,7 @@ function makeDetailedTerrainMaterial(isGas, kind) {
     vertexColors: true,
     roughness: isGas ? 1.0 : (kind === "ice" ? 0.42 : 0.97),
     metalness: kind === "ice" ? 0.14 : 0.03,
+    side: THREE.DoubleSide,
   });
 
   if (!isGas) {
@@ -106,12 +107,18 @@ function makeDetailedTerrainMaterial(isGas, kind) {
           `#include <color_fragment>
            {
              float d = length(vViewPosition);
-             float gFade = clamp(1.0 - d / 260.0, 0.0, 1.0);
+             float gFade = clamp(1.0 - d / 760.0, 0.0, 1.0);
              if (gFade > 0.01) {
-               float coarse = detNoise(vDetailWorldPos * 1.4) - 0.5;
-               float medium = detNoise(vDetailWorldPos * 5.2) - 0.5;
+               vec3 tb = abs(normalize(vDetailWorldNorm));
+               tb = pow(tb, vec3(4.0));
+               tb /= max(0.0001, tb.x + tb.y + tb.z);
+               float nX = detNoise(vDetailWorldPos.zyx * 1.8) - 0.5;
+               float nY = detNoise(vDetailWorldPos.xzy * 1.8) - 0.5;
+               float nZ = detNoise(vDetailWorldPos.xyz * 1.8) - 0.5;
+               float coarse = nX * tb.x + nY * tb.y + nZ * tb.z;
+               float medium = detNoise(vDetailWorldPos * 5.6) - 0.5;
                float grit   = detHash(floor(vDetailWorldPos * 16.0)) - 0.5;
-               float grain  = coarse * 0.14 + medium * 0.12 + grit * 0.10;
+               float grain  = coarse * 0.16 + medium * 0.11 + grit * 0.08;
                diffuseColor.rgb = clamp(diffuseColor.rgb + grain * gFade, 0.0, 1.0);
              }
            }`
@@ -121,7 +128,7 @@ function makeDetailedTerrainMaterial(isGas, kind) {
           `#include <normal_fragment_maps>
            {
              float d = length(vViewPosition);
-             float fade = clamp(1.0 - d / 240.0, 0.0, 1.0);
+             float fade = clamp(1.0 - d / 620.0, 0.0, 1.0);
              if (fade > 0.01) {
                vec3 blend = abs(normalize(vDetailWorldNorm));
                blend = pow(blend, vec3(4.0));
@@ -439,12 +446,12 @@ export class SurfaceWorld {
       seg: 32,          // 33x33 vertices per chunk
       maxDepth: 4,      // crisp close-up detail anywhere on the globe
       splitFactor: 2.35,
-      maxBuildsPerFrame: 4,
+      maxBuildsPerFrame: 12,
       maxCache: 160,
     });
     this.scene.add(this.lod.group);
     // Synchronously build the closest chunks so frame 1 has solid ground immediately!
-    this.lod.warmImmediate(this.pos, 8);
+    this.lod.warmImmediate(this.pos, 18);
 
     if (this.kind === "oceanic") {
       const maxCraters = 40;

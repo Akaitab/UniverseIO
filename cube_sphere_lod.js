@@ -380,17 +380,17 @@ function createChunkWorker() {
         if(info.craterRim>0.02) rgb=lerpRgb(rgb,wl,info.craterRim*0.68);
         if(info.ejectaRay>0.02) rgb=lerpRgb(rgb,wl,info.ejectaRay*0.30);
         if(cfg.kind!=='volcanic'&&!cfg.isGas){ const sn=fbm3DSigned(nx*14,ny*14,nz*14,cfg.seed+1999,2)*0.14; const sa=Math.max(smoothstep(0.84,0.98,t+sn*0.55),smoothstep(0.58,0.82,info.ridgeMask+sn*0.45))*(slope<0.42?1:0.45); if(sa>0.01)rgb=lerpRgb(rgb,[0.95,0.96,0.98],Math.min(0.95,sa*0.92)); }
-        if(info.blastMask>0.01){ const bm=clamp01(info.blastMask); rgb=lerpRgb(rgb,[0.06,0.055,0.05],bm*0.88); if(bm>0.72) rgb=lerpRgb(rgb,[0.38,0.12,0.02],(bm-0.72)*1.8); }
-        if(info.blastRim>0.02) rgb=lerpRgb(rgb,[0.16,0.13,0.10],clamp01(info.blastRim)*0.65);
+        if(info.blastMask>0.01){ const bm=clamp01(info.blastMask); const dirt=cfg.isEarth?[0.34,0.23,0.13]:[0.08,0.065,0.055]; const deep=cfg.isEarth?[0.20,0.13,0.075]:[0.32,0.10,0.02]; rgb=lerpRgb(rgb,dirt,cfg.isEarth?Math.min(1,bm*1.65):bm*0.88); if(bm>0.65) rgb=lerpRgb(rgb,deep,(bm-0.65)*(cfg.isEarth?2.1:1.6)); }
+        if(info.blastRim>0.02) rgb=lerpRgb(rgb,cfg.isEarth?[0.46,0.34,0.22]:[0.16,0.13,0.10],clamp01(info.blastRim)*(cfg.isEarth?0.85:0.65));
         const ao=1-info.valleyAO*cfg.aoStrength;
         return [rgb[0]*ao,rgb[1]*ao,rgb[2]*ao];
       }
       const FACE_BASIS = ${JSON.stringify(FACE_BASIS)};
       ${buildChunkArrays.toString()}
       self.onmessage = function(e) {
-        const { key, cfg, pal, radius, heightScale, face, u0, v0, u1, v1, seg, skirtDepth } = e.data;
+        const { key, gen, cfg, pal, radius, heightScale, face, u0, v0, u1, v1, seg, skirtDepth } = e.data;
         const data = buildChunkArrays(cfg, pal, radius, heightScale, face, u0, v0, u1, v1, seg, skirtDepth);
-        self.postMessage({ key, ...data }, [data.positions.buffer, data.normals.buffer, data.colors.buffer, data.indices.buffer]);
+        self.postMessage({ key, gen, ...data }, [data.positions.buffer, data.normals.buffer, data.colors.buffer, data.indices.buffer]);
       };
     `;
     const blob = new Blob([code], { type: "application/javascript" });
@@ -417,11 +417,13 @@ export class CubeSphereLOD {
     this.meshes = new Map();
     this.cache = new Map();
     this.inFlight = new Set();
+    this._gen = 0;
     this.worker = createChunkWorker();
 
     if (this.worker) {
       this.worker.onmessage = (e) => {
-        const { key, positions, normals, colors, indices } = e.data;
+        const { key, gen, positions, normals, colors, indices } = e.data;
+        if (gen !== undefined && gen !== this._gen) return;
         this.inFlight.delete(key);
         this._storeCache(key, { positions, normals, colors, indices });
         if (this._desiredKeys && this._desiredKeys.has(key) && !this.meshes.has(key)) {
@@ -507,6 +509,7 @@ export class CubeSphereLOD {
   }
 
   rebuildAll(camLocalPos) {
+    this._gen++;
     for (const mesh of this.meshes.values()) {
       mesh.geometry.dispose();
       this.group.remove(mesh);
@@ -514,7 +517,7 @@ export class CubeSphereLOD {
     this.meshes.clear();
     this.cache.clear();
     this.inFlight.clear();
-    this.warmImmediate(camLocalPos, 8);
+    this.warmImmediate(camLocalPos, 18);
   }
 
   update(camLocalPos) {
@@ -548,7 +551,7 @@ export class CubeSphereLOD {
       if (this.worker) {
         this.inFlight.add(key);
         this.worker.postMessage({
-          key, cfg: this.cfg, pal: this.pal, radius: this.radius, heightScale: this.heightScale,
+          key, gen: this._gen, cfg: this.cfg, pal: this.pal, radius: this.radius, heightScale: this.heightScale,
           face: info.face, u0: info.u0, v0: info.v0, u1: info.u1, v1: info.v1, seg: this.seg, skirtDepth,
         });
       } else {

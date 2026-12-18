@@ -723,13 +723,16 @@ export function sampleTerrainColor(cfg, pal, nx, ny, nz, info, slope) {
     const ao = 1.0 - info.valleyAO * 0.36;
     if (info.blastMask > 0.01) {
     const bm = clamp01(info.blastMask);
-    rgb = lerpRgb(rgb, [0.06, 0.055, 0.05], bm * 0.88);
-    if (bm > 0.72) {
-      rgb = lerpRgb(rgb, [0.38, 0.12, 0.02], (bm - 0.72) * 1.8);
+    const dirt = cfg.isEarth ? [0.34, 0.23, 0.13] : [0.08, 0.065, 0.055];
+    const deep = cfg.isEarth ? [0.20, 0.13, 0.075] : [0.32, 0.10, 0.02];
+    rgb = lerpRgb(rgb, dirt, cfg.isEarth ? Math.min(1.0, bm * 1.65) : bm * 0.88);
+    if (bm > 0.65) {
+      rgb = lerpRgb(rgb, deep, (bm - 0.65) * (cfg.isEarth ? 2.1 : 1.6));
     }
   }
   if (info.blastRim > 0.02) {
-    rgb = lerpRgb(rgb, [0.16, 0.13, 0.10], clamp01(info.blastRim) * 0.65);
+    const rimCol = cfg.isEarth ? [0.46, 0.34, 0.22] : [0.16, 0.13, 0.10];
+    rgb = lerpRgb(rgb, rimCol, clamp01(info.blastRim) * (cfg.isEarth ? 0.85 : 0.65));
   }
   return [tinted[0] * ao, tinted[1] * ao, tinted[2] * ao];
   }

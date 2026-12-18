@@ -21,15 +21,14 @@ import * as THREE from "three";
 const TAU = Math.PI * 2.0;
 
 export const WEAPON_DEFS = {
-  meteor:      { id: "meteor",      label: "METEOR",       craterR: 0.050, depth: 0.044, rimH: 0.014, scale: 28, shake: 1.45, fuse: 0.0,  isNuke: false },
-  meteor_rain: { id: "meteor_rain", label: "METEOR RAIN",  craterR: 0.046, depth: 0.040, rimH: 0.012, scale: 25, shake: 1.20, fuse: 0.0,  isNuke: false, isRain: true },
-  tnt1:        { id: "tnt1",        label: "TNT 1x",       craterR: 0.032, depth: 0.028, rimH: 0.009, scale: 18, shake: 0.85, fuse: 0.55, isNuke: false },
-  tnt10:       { id: "tnt10",       label: "TNT 10x",      craterR: 0.062, depth: 0.054, rimH: 0.017, scale: 36, shake: 2.10, fuse: 0.72, isNuke: false },
-  tnt100:      { id: "tnt100",      label: "TNT 100x",     craterR: 0.105, depth: 0.092, rimH: 0.028, scale: 62, shake: 3.40, fuse: 0.90, isNuke: false },
-  nuke:        { id: "nuke",        label: "NUKE",         craterR: 0.175, depth: 0.145, rimH: 0.042, scale: 112, shake: 5.80, fuse: 1.25, isNuke: true },
+  meteor_rain: { id: "meteor_rain", label: "METEOR RAIN",  craterR: 0.014, depth: 0.011, rimH: 0.0035, scale: 9,  shake: 0.28, fuse: 0.0,  isNuke: false, isRain: true },
+  tnt1:        { id: "tnt1",        label: "TNT 1x",       craterR: 0.032, depth: 0.028, rimH: 0.009,  scale: 18, shake: 0.85, fuse: 0.55, isNuke: false },
+  tnt10:       { id: "tnt10",       label: "TNT 10x",      craterR: 0.062, depth: 0.054, rimH: 0.017,  scale: 36, shake: 2.10, fuse: 0.72, isNuke: false },
+  tnt100:      { id: "tnt100",      label: "TNT 100x",     craterR: 0.105, depth: 0.092, rimH: 0.028,  scale: 62, shake: 3.40, fuse: 0.90, isNuke: false },
+  nuke:        { id: "nuke",        label: "NUKE",         craterR: 0.175, depth: 0.145, rimH: 0.042,  scale: 112, shake: 5.80, fuse: 1.25, isNuke: true },
 };
 
-export const WEAPON_ORDER = ["meteor", "meteor_rain", "tnt1", "tnt10", "tnt100", "nuke"];
+export const WEAPON_ORDER = ["meteor_rain", "tnt1", "tnt10", "tnt100", "nuke"];
 
 function makeStarburstTexture() {
   const s = 256;
@@ -140,7 +139,7 @@ export class DestructionSystem {
   constructor(world) {
     this.world = world;
     this.scene = world.scene;
-    this.activeWeapon = "meteor";
+    this.activeWeapon = "meteor_rain";
     this.meteorRain = false;
     this._rainTimer = 0;
 
@@ -269,7 +268,7 @@ export class DestructionSystem {
       speed: 220 + Math.random() * 80,
       vel,
       trailTimer: 0,
-      def: WEAPON_DEFS.meteor,
+      def: WEAPON_DEFS.meteor_rain,
       scaleMul: 0.85 + Math.random() * 0.45,
     });
   }
