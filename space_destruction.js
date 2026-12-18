@@ -774,6 +774,8 @@ export class SpaceDestruction {
     const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.app.camera.quaternion).normalize();
     const upDir = new THREE.Vector3(0, 1, 0).applyQuaternion(this.app.camera.quaternion).normalize();
     const side = camRight.clone().negate(); // always to the LEFT in front of the player
+    const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.app.camera.quaternion).normalize();
+    const camDist = Math.hypot(camAbs[0] - tAbs[0], camAbs[1] - tAbs[1], camAbs[2] - tAbs[2]);
 
     const root = new THREE.Group();
     root.frustumCulled = false;
@@ -782,6 +784,18 @@ export class SpaceDestruction {
     const ds = buildStationMesh(cfg.beamColor);
     const dsRad = R * cfg.stationRatio;
     this.scene.add(ds);
+
+    // Exact screen-space anchor for top-left red circle (NDC -0.84, +0.72) at far depth
+    const fovRad = THREE.MathUtils.degToRad(this.app.camera.fov || 60);
+    const aspect = this.app.camera.aspect || (window.innerWidth / Math.max(1, window.innerHeight));
+    const depthFar = camDist + R + dsRad * 18.0;
+    const halfH = depthFar * Math.tan(fovRad * 0.5);
+    const halfW = halfH * aspect;
+    const farOffset = new THREE.Vector3()
+      .addScaledVector(toCam, camDist)
+      .addScaledVector(camForward, depthFar)
+      .addScaledVector(side, 0.84 * halfW)
+      .addScaledVector(upDir, 0.72 * halfH);
 
     const beamGroup = new THREE.Group();
     beamGroup.frustumCulled = false;
@@ -1002,7 +1016,7 @@ export class SpaceDestruction {
       flash, flashMat,
       chunks, clouds, nebulaShells,
       debrisData: typeof debrisData !== "undefined" ? debrisData : null,
-      toCam, side, upDir,
+      toCam, side, upDir, farOffset,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
       sfxCharge: false, sfxBeam: false, sfxBoom: false,
@@ -1105,10 +1119,7 @@ export class SpaceDestruction {
       .addScaledVector(ev.side, R + dsRad + R * cfg.stationGap)
       .addScaledVector(ev.toCam, -R * 0.25)
       .addScaledVector(ev.upDir, R * 0.12);
-    const farPos = targetLocal.clone()
-      .addScaledVector(ev.side, (R + dsRad + R * cfg.stationGap) * 1.45)
-      .addScaledVector(ev.toCam, -(R + dsRad * 18.0))
-      .addScaledVector(ev.upDir, dsRad * 0.65);
+    const farPos = targetLocal.clone().add(ev.farOffset);
 
     // Update star lighting uniform on station shader
     const sunAbs = this.app.solar ? this.app.solar.sunAbs : [0, 0, 0];
