@@ -852,7 +852,7 @@ export class UniverseSandbox {
     this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 2.0, HOME_FAR_KM);
 
     this.heldKeys = {};
-    this.mouse = { vx: 0, vy: 0, x: 0, y: 0, right: false, locked: false };
+    this.mouse = { vx: 0, vy: 0, x: 0, y: 0, right: false, locked: false, touchLook: false };
 
     this.seedLabel = gen.DEFAULT_SEED;
     this.field = null;
@@ -1144,9 +1144,10 @@ export class UniverseSandbox {
     }
     const camAbs = rig.positionAbs;
     const k = this.heldKeys;
-    const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0);
-    const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0);
-    const lftIn = (k[" "] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0);
+    const tm = rig.touchMove || { fwd: 0, strafe: 0, lift: 0 };
+    const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0) + (tm.fwd || 0);
+    const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0) + (tm.strafe || 0);
+    const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0) + (tm.lift || 0);
     const fwd = rig.forward, right = rig.right, up = rig.up;
     let moveDir = [
       fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,
@@ -1858,6 +1859,114 @@ export class UniverseSandbox {
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
     });
     window.addEventListener("keyup", (e) => { this.heldKeys[e.key.toLowerCase()] = false; });
+    // Touch controls for mobile devices (look-drag, tap-to-pick, virtual joystick, UP/DN)
+    let lookTouchId = null;
+    let lookLastX = 0, lookLastY = 0;
+    let tapStartX = 0, tapStartY = 0, tapMoved = 0;
+    this.canvas.addEventListener("touchstart", (e) => {
+      if (this._isEditing()) return;
+      for (const t of e.changedTouches) {
+        if (lookTouchId === null) {
+          lookTouchId = t.identifier;
+          lookLastX = t.clientX;
+          lookLastY = t.clientY;
+          tapStartX = t.clientX;
+          tapStartY = t.clientY;
+          tapMoved = 0;
+          this.mouse.x = t.clientX;
+          this.mouse.y = t.clientY;
+          this.mouse.touchLook = true;
+        }
+      }
+    }, { passive: true });
+    this.canvas.addEventListener("touchmove", (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === lookTouchId) {
+          e.preventDefault();
+          const dx = t.clientX - lookLastX;
+          const dy = t.clientY - lookLastY;
+          lookLastX = t.clientX;
+          lookLastY = t.clientY;
+          tapMoved = Math.max(tapMoved, Math.hypot(t.clientX - tapStartX, t.clientY - tapStartY));
+          this.mouse.x = t.clientX;
+          this.mouse.y = t.clientY;
+          this.mouse.vx += dx / Math.max(1, window.innerHeight * 0.85);
+          this.mouse.vy += dy / Math.max(1, window.innerHeight * 0.85);
+        }
+      }
+    }, { passive: false });
+    const endLookTouch = (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === lookTouchId) {
+          lookTouchId = null;
+          this.mouse.touchLook = false;
+          if (tapMoved < 14 && !this.rig.isTravelling) {
+            this.mouse.x = t.clientX;
+            this.mouse.y = t.clientY;
+            const target = this.pickTarget();
+            if (target) this._activateTarget(target);
+          }
+        }
+      }
+    };
+    this.canvas.addEventListener("touchend", endLookTouch, { passive: true });
+    this.canvas.addEventListener("touchcancel", endLookTouch, { passive: true });
+
+    if (h.touchJoy && h.touchJoyKnob) {
+      let joyId = null;
+      const updateJoy = (clientX, clientY) => {
+        const rect = h.touchJoy.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const maxR = Math.max(20, rect.width * 0.42);
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+        h.touchJoyKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+        this.rig.touchMove.strafe = dx / maxR;
+        this.rig.touchMove.fwd = -dy / maxR;
+      };
+      const resetJoy = () => {
+        joyId = null;
+        h.touchJoyKnob.style.transform = "translate(0px, 0px)";
+        this.rig.touchMove.strafe = 0;
+        this.rig.touchMove.fwd = 0;
+      };
+      h.touchJoy.addEventListener("touchstart", (e) => {
+        e.preventDefault();
+        if (joyId === null && e.changedTouches.length) {
+          const t = e.changedTouches[0];
+          joyId = t.identifier;
+          updateJoy(t.clientX, t.clientY);
+        }
+      }, { passive: false });
+      h.touchJoy.addEventListener("touchmove", (e) => {
+        for (const t of e.changedTouches) {
+          if (t.identifier === joyId) {
+            e.preventDefault();
+            updateJoy(t.clientX, t.clientY);
+          }
+        }
+      }, { passive: false });
+      h.touchJoy.addEventListener("touchend", (e) => {
+        for (const t of e.changedTouches) if (t.identifier === joyId) resetJoy();
+      }, { passive: true });
+      h.touchJoy.addEventListener("touchcancel", resetJoy, { passive: true });
+    }
+    const bindLift = (btn, dir) => {
+      if (!btn) return;
+      const start = (e) => { e.preventDefault(); this.rig.touchMove.lift = dir; btn.classList.add("active"); };
+      const stop = () => { if (this.rig.touchMove.lift === dir) this.rig.touchMove.lift = 0; btn.classList.remove("active"); };
+      btn.addEventListener("touchstart", start, { passive: false });
+      btn.addEventListener("touchend", stop, { passive: true });
+      btn.addEventListener("touchcancel", stop, { passive: true });
+      btn.addEventListener("mousedown", start);
+      window.addEventListener("mouseup", stop);
+    };
+    bindLift(h.touchUp, 1);
+    bindLift(h.touchDown, -1);
+
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();

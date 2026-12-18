@@ -19,7 +19,7 @@ export const SENSITIVITY_MAX = 2.50;
 export const DEFAULT_SENSITIVITY = 0.65;
 export const ROLL_DEG_PER_SECOND = 72.0;
 export const VELOCITY_SMOOTHING = 6.5;
-export const CANCEL_KEYS = ["w", "a", "s", "d", " ", "c", "q", "e", "control"];
+export const CANCEL_KEYS = ["w", "a", "s", "d", " ", "shift", "c", "q", "e", "control"];
 
 const DEG2RAD = Math.PI / 180.0;
 const RAD2DEG = 180.0 / Math.PI;
@@ -410,7 +410,7 @@ export class CameraRig {
       }
       return;
     }
-    if (canControl && this.travel === null && this.mouse.right) {
+    if (canControl && this.travel === null && (this.mouse.right || this.mouse.touchLook)) {
       this._applyMouseLook();
     } else {
       this.mouse.vx = 0;
@@ -424,9 +424,10 @@ export class CameraRig {
       this.dynamicSpeedActive = false;
     } else {
       const k = this.heldKeys;
-      const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0);
-      const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0);
-      const lftIn = (k[" "] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0);
+      const tm = this.touchMove || { fwd: 0, strafe: 0, lift: 0 };
+      const fwdIn = (k["w"] ? 1 : 0) - (k["s"] ? 1 : 0) + (tm.fwd || 0);
+      const strIn = (k["d"] ? 1 : 0) - (k["a"] ? 1 : 0) + (tm.strafe || 0);
+      const lftIn = (k[" "] ? 1 : 0) - (k["shift"] ? 1 : 0) - (k["c"] ? 1 : 0) - (k["control"] ? 1 : 0) + (tm.lift || 0);
       const fwd = this.forward, right = this.right, up = this.up;
       let dir = [
         fwd[0] * fwdIn + right[0] * strIn + up[0] * lftIn,
@@ -436,8 +437,7 @@ export class CameraRig {
       const length = vNorm(dir);
       if (length > 1e-9) dir = vScale(dir, 1.0 / length);
       let mult = 1.0;
-      if (k["shift"]) mult = 8.0;
-      else if (k["alt"]) mult = 0.12;
+      if (k["alt"]) mult = 0.12;
       const desired = this.speedKmS * mult;
       if (this.dynamicSpeedEnabled && this.dynamicSpeedCapKmS !== null && length > 1e-9) {
         const capped = Math.min(desired, this.dynamicSpeedCapKmS);
@@ -467,7 +467,9 @@ export class CameraRig {
   }
 
   manualInputDown() {
-    return CANCEL_KEYS.some((key) => Boolean(this.heldKeys[key]));
+    const tm = this.touchMove;
+    const touchActive = tm && (Math.abs(tm.fwd) > 0.05 || Math.abs(tm.strafe) > 0.05 || Math.abs(tm.lift) > 0.05);
+    return touchActive || CANCEL_KEYS.some((key) => Boolean(this.heldKeys[key]));
   }
 
   update(dt) {

@@ -586,6 +586,119 @@
       text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
       display: none;
     }
+
+    /* Mobile touch controls (hidden on desktop) */
+    .touch-controls {
+      position: fixed;
+      left: 16px;
+      bottom: 108px;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      z-index: 20;
+    }
+
+    .touch-joy {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: rgba(9, 14, 27, 0.55);
+      border: 1.5px solid rgba(115, 165, 255, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      backdrop-filter: blur(6px);
+    }
+
+    .touch-joy-knob {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: rgba(109, 180, 255, 0.38);
+      border: 1.5px solid rgba(204, 240, 255, 0.85);
+      pointer-events: none;
+    }
+
+    .touch-lift {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .touch-btn {
+      width: 48px;
+      height: 44px;
+      border-radius: 6px;
+      background: rgba(9, 14, 27, 0.65);
+      border: 1px solid rgba(115, 165, 255, 0.35);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      touch-action: none;
+    }
+
+    .touch-btn.active {
+      background: rgba(109, 180, 255, 0.3);
+      border-color: var(--accent);
+    }
+
+    @media (max-width: 900px), (pointer: coarse) {
+      .touch-controls {
+        display: flex;
+      }
+      .crumb {
+        top: 8px;
+        left: 10px;
+        transform: none;
+        width: calc(100vw - 20px);
+        padding: 6px 10px 7px;
+      }
+      .crumb-title { font-size: 12.5px; }
+      .crumb-sub { font-size: 10px; }
+      .transit-bar {
+        top: 56px;
+        left: 10px;
+        transform: none;
+        width: calc(100vw - 20px);
+      }
+      .nav {
+        top: 62px;
+        right: 10px;
+      }
+      .scale-panel {
+        top: 96px;
+        right: 10px;
+        width: 196px;
+        padding: 6px 8px;
+        gap: 3px;
+      }
+      .scale-btn {
+        font-size: 9.5px;
+        padding: 4px 6px;
+      }
+      .panel {
+        top: 96px;
+        left: 10px;
+        right: auto;
+        width: min(270px, calc(100vw - 20px));
+        z-index: 30;
+      }
+      .speed-panel {
+        bottom: 10px;
+        left: 10px;
+        right: 10px;
+        transform: none;
+        width: auto;
+        padding: 6px 12px 7px;
+      }
+      .bottom-left,
+      .hint-strip {
+        display: none;
+      }
+    }
   </style>
   <script type="importmap">
     {
@@ -657,9 +770,9 @@
       <div class="panel-title">Controls</div>
       <div class="kv-list">
         <div class="kv"><span>Move</span><span>WASD</span></div>
-        <div class="kv"><span>Up / Down</span><span>Space / C / Ctrl</span></div>
+        <div class="kv"><span>Up / Down</span><span>Space / Shift (C / Ctrl)</span></div>
         <div class="kv"><span>Roll</span><span>Q / E</span></div>
-        <div class="kv"><span>Boost / Precision</span><span>Shift / Alt</span></div>
+        <div class="kv"><span>Precision</span><span>Alt</span></div>
         <div class="kv"><span>Speed</span><span>Mouse Wheel</span></div>
         <div class="kv"><span>Look Lock</span><span>Tab / M / Click</span></div>
         <div class="kv"><span>Free Look</span><span>Right-Drag</span></div>
@@ -717,6 +830,17 @@
 
     <!-- Bottom-right hint strip -->
     <div class="hint-strip">ESC UNLOCK · CLICK LOCK · V AUTO-SLOW · 1-4 SCALE · H HOME · F11</div>
+
+    <!-- Mobile virtual joystick + UP/DN buttons -->
+    <div class="touch-controls hud-interactive">
+      <div id="touchJoy" class="touch-joy">
+        <div id="touchJoyKnob" class="touch-joy-knob"></div>
+      </div>
+      <div class="touch-lift">
+        <button id="touchUp" class="touch-btn" type="button">UP</button>
+        <button id="touchDown" class="touch-btn" type="button">DN</button>
+      </div>
+    </div>
 
     <div id="crosshair" class="crosshair"></div>
     <div id="hoverReticle" class="hover-reticle"></div>
@@ -778,6 +902,10 @@
       tooltipSub: byId("tooltipSub"),
       poiArrow: byId("poiArrow"),
       poiLabel: byId("poiLabel"),
+      touchJoy: byId("touchJoy"),
+      touchJoyKnob: byId("touchJoyKnob"),
+      touchUp: byId("touchUp"),
+      touchDown: byId("touchDown"),
     };
 
     window.stellarAtlas = new UniverseSandbox(canvas, hudEls);
