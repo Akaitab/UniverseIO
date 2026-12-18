@@ -2053,7 +2053,6 @@ export class UniverseSandbox {
       for (const v of this.systemViews.values()) {
         if (!v.local || v.system.isSol) continue;
         for (const [idx, rec, bAbs, r] of v.local.pickables()) {
-          if (rec.kind === "gas") continue;
           const d = vDist(bAbs, camAbs);
           if (d < Math.max(r * 14.0, 1.8e6) && d < bestD) {
             bestD = d;
@@ -2396,7 +2395,7 @@ export class UniverseSandbox {
     const s = this.surface;
     if (!s) return;
     h.crumbTitle.textContent = `SURFACE · ${s.planetName.toUpperCase()}`;
-    const atmoTxt = s.hasAtmosphere ? "ATMOSPHERE" : "AIRLESS";
+    const atmoTxt = s.isGas ? "GAS CLOUD DECK" : (s.hasAtmosphere ? "ATMOSPHERE" : "AIRLESS");
     h.crumbSub.textContent = `${s.kind.toUpperCase()} · ${atmoTxt} · WASD WALK · SPACE JUMP · L ORBIT`;
     h.speedReadout.textContent = `${s.walkSpeed.toFixed(0)} m/s · SURFACE`;
     h.modeChip.textContent = "SURFACE MODE · ON FOOT";
