@@ -238,6 +238,39 @@ class DestructionAudio {
     osc.connect(lp); lp.connect(g); g.connect(ctx.destination);
     osc.start(now); osc.stop(now + 6.6);
   }
+  playWorm() {
+    const ctx = this._ensure(); if (!ctx) return;
+    const now = ctx.currentTime;
+    // Deep leviathan approach roar
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(52, now);
+    osc.frequency.linearRampToValueAtTime(34, now + 2.4);
+    osc.frequency.exponentialRampToValueAtTime(18, now + 5.2);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(140, now);
+    lp.frequency.linearRampToValueAtTime(360, now + 2.3);
+    lp.frequency.exponentialRampToValueAtTime(75, now + 5.0);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 1.8);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 5.2);
+    osc.connect(lp); lp.connect(g); g.connect(ctx.destination);
+    osc.start(now); osc.stop(now + 5.4);
+
+    // Gulp / jaw clamp thud at ~2.5s
+    const thud = ctx.createOscillator();
+    const tg = ctx.createGain();
+    thud.type = "sine";
+    thud.frequency.setValueAtTime(130, now + 2.35);
+    thud.frequency.exponentialRampToValueAtTime(28, now + 3.15);
+    tg.gain.setValueAtTime(0.001, now);
+    tg.gain.setValueAtTime(0.28, now + 2.35);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 3.25);
+    thud.connect(tg); tg.connect(ctx.destination);
+    thud.start(now + 2.35); thud.stop(now + 3.3);
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -899,6 +932,87 @@ function buildBlackHoleMesh() {
   return group;
 }
 
+
+function buildSpaceWorm(R) {
+  const segCount = 18;
+  const group = new THREE.Group();
+  group.frustumCulled = false;
+
+  const segments = [];
+  const headRadius = R * 1.48; // wide enough to swallow the entire planet or Sun!
+
+  for (let i = 0; i < segCount; i++) {
+    const f = i / (segCount - 1);
+    const segGroup = new THREE.Group();
+    segGroup.frustumCulled = false;
+
+    const baseRad = headRadius * (1.0 - f * 0.68);
+    // Deep armored cosmic violet-charcoal carapace
+    const shellCol = new THREE.Color().setHSL(0.76 - f * 0.06, 0.36, 0.14 + (1.0 - f) * 0.05);
+    const bodyMat = new THREE.MeshBasicMaterial({ color: shellCol, transparent: true, opacity: 1.0 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(baseRad, 22, 16), bodyMat);
+    body.scale.set(1.0, 1.0, 1.18);
+    body.frustumCulled = false;
+    body.renderOrder = 35;
+    segGroup.add(body);
+
+    // Glowing bioluminescent cyan-purple ring plate between segments
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: i % 2 === 0 ? 0x3ef0ff : 0xb85cff,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(baseRad * 1.02, baseRad * 0.055, 8, 28), ringMat);
+    ring.frustumCulled = false;
+    ring.renderOrder = 36;
+    segGroup.add(ring);
+
+    if (i === 0) {
+      // Massive gaping circular maw with cavernous dark throat
+      const throat = new THREE.Mesh(
+        new THREE.CircleGeometry(baseRad * 0.86, 32),
+        new THREE.MeshBasicMaterial({ color: 0x050208, side: THREE.DoubleSide })
+      );
+      throat.position.set(0, 0, baseRad * 0.92);
+      throat.frustumCulled = false;
+      throat.renderOrder = 37;
+      segGroup.add(throat);
+
+      // Glowing inner gullet rim
+      const gullet = new THREE.Mesh(
+        new THREE.TorusGeometry(baseRad * 0.86, baseRad * 0.075, 10, 32),
+        new THREE.MeshBasicMaterial({ color: 0xff5a8a, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
+      );
+      gullet.position.set(0, 0, baseRad * 0.90);
+      gullet.frustumCulled = false;
+      gullet.renderOrder = 37;
+      segGroup.add(gullet);
+
+      // 16 curved razor-sharp ivory teeth ringing the jaw!
+      const toothMat = new THREE.MeshBasicMaterial({ color: 0xf4eee0 });
+      for (let t = 0; t < 16; t++) {
+        const ang = (t / 16) * Math.PI * 2;
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(baseRad * 0.11, baseRad * 0.42, 6), toothMat);
+        tooth.position.set(Math.cos(ang) * baseRad * 0.80, Math.sin(ang) * baseRad * 0.80, baseRad * 0.98);
+        // Point inward toward center of maw!
+        tooth.lookAt(0, 0, baseRad * 1.15);
+        tooth.rotateX(Math.PI * 0.5);
+        tooth.frustumCulled = false;
+        tooth.renderOrder = 38;
+        segGroup.add(tooth);
+      }
+    }
+
+    group.add(segGroup);
+    segments.push({ group: segGroup, baseRad, bodyMat, ringMat });
+  }
+
+  group.userData = { segments, headRadius };
+  return group;
+}
+
 export class SpaceDestruction {
   constructor(app) {
     this.app = app;
@@ -967,6 +1081,9 @@ export class SpaceDestruction {
     const bhBtn = mkBtn("BLACK HOLE", "rgba(22,10,36,0.94)", "rgba(255,155,75,0.75)", "#ffe3b8");
     bhBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerBlackHole(); });
 
+    const wmBtn = mkBtn("SPACE WORM", "rgba(38,14,56,0.94)", "rgba(88,240,255,0.75)", "#d4fbff");
+    wmBtn.addEventListener("click", (e) => { e.stopPropagation(); this.triggerWorm(); });
+
     const rstBtn = mkBtn("RESET", "rgba(24,36,56,0.92)", "rgba(120,175,255,0.5)", "#d4e8ff");
     rstBtn.addEventListener("click", (e) => { e.stopPropagation(); this.resetAll(); });
 
@@ -975,10 +1092,11 @@ export class SpaceDestruction {
       exBtn.style.outline = this.activeWeapon === "detonate" ? "2px solid #fff3a6" : "none";
       swBtn.style.outline = this.activeWeapon === "sword" ? "2px solid #fff3a6" : "none";
       bhBtn.style.outline = this.activeWeapon === "blackhole" ? "2px solid #fff3a6" : "none";
+      wmBtn.style.outline = this.activeWeapon === "worm" ? "2px solid #fff3a6" : "none";
     };
     this._updateSpaceWeaponUI = updateUI;
     updateUI();
-    row.append(dsBtn, exBtn, swBtn, bhBtn, rstBtn);
+    row.append(dsBtn, exBtn, swBtn, bhBtn, wmBtn, rstBtn);
     wrap.appendChild(row);
 
     // Collapsible Phase 6 DEBUG panel with timeline scrub + all tunables
@@ -1135,6 +1253,7 @@ export class SpaceDestruction {
     if (ev.swordGroup) this.scene.remove(ev.swordGroup);
     if (ev.halvesGroup) this.scene.remove(ev.halvesGroup);
     if (ev.bhGroup) this.scene.remove(ev.bhGroup);
+    if (ev.wormGroup) this.scene.remove(ev.wormGroup);
     if (ev.spaghGroup) this.scene.remove(ev.spaghGroup);
     if (ev.spaghStreams) ev.spaghStreams.forEach((st) => { if (st.mesh && st.mesh.parent) st.mesh.parent.remove(st.mesh); });
     if (ev.target && ev.target.sphere && ev.target.sphere.material) {
@@ -1403,7 +1522,8 @@ export class SpaceDestruction {
       swordGroup: null, halvesGroup: null, slashArc: null, slashArcMat: null,
       halfA: null, halfB: null, halfAMats: [], halfBMats: [],
       bhGroup: null, spaghGroup: null, spaghMesh: null, spaghStreams: [], bhOffset: null,
-      sfxSlash: false, sfxBH: false,
+      wormGroup: null, wormCurve: null,
+      sfxSlash: false, sfxBH: false, sfxWorm: false,
       t: mode === "detonate" ? (cfg.warpDuration + cfg.chargeDuration + cfg.meltDuration) : 0,
       origScale: target.anchor.scale.x || 1,
       sfxCharge: false, sfxBeam: false, sfxBoom: false,
@@ -1580,10 +1700,30 @@ export class SpaceDestruction {
       this.activeEvent.bhOffset = bhOffset;
       this.activeEvent.t = 0;
     }
+    if (mode === "worm") {
+      const worm = buildSpaceWorm(R);
+      worm.frustumCulled = false;
+      this.scene.add(worm);
+
+      // Sweeping 3D curve relative to targetLocal (0,0,0):
+      // enters from deep lower-left, slams straight through target center (0,0,0), exits deep upper-right!
+      const pts = [
+        new THREE.Vector3().addScaledVector(side, R * 18).addScaledVector(upDir, -R * 4.5).addScaledVector(toCam, -R * 10),
+        new THREE.Vector3().addScaledVector(side, R * 8).addScaledVector(upDir, -R * 1.4).addScaledVector(toCam, -R * 3.0),
+        new THREE.Vector3(0, 0, 0), // exact gulp point!
+        new THREE.Vector3().addScaledVector(side, -R * 9).addScaledVector(upDir, R * 2.2).addScaledVector(toCam, -R * 4.5),
+        new THREE.Vector3().addScaledVector(side, -R * 22).addScaledVector(upDir, R * 6.0).addScaledVector(toCam, -R * 18),
+      ];
+      const wormCurve = new THREE.CatmullRomCurve3(pts);
+
+      this.activeEvent.wormGroup = worm;
+      this.activeEvent.wormCurve = wormCurve;
+      this.activeEvent.t = 0;
+    }
   }
 
   cycleWeapon() {
-    const order = ["deathstar", "detonate", "sword", "blackhole"];
+    const order = ["deathstar", "detonate", "sword", "blackhole", "worm"];
     const i = order.indexOf(this.activeWeapon);
     this.activeWeapon = order[(i + 1) % order.length];
     if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
@@ -1593,7 +1733,16 @@ export class SpaceDestruction {
     if (this.activeWeapon === "deathstar") this.triggerDeathStar();
     else if (this.activeWeapon === "sword") this.triggerSword();
     else if (this.activeWeapon === "blackhole") this.triggerBlackHole();
+    else if (this.activeWeapon === "worm") this.triggerWorm();
     else this.triggerDetonate();
+  }
+
+  triggerWorm() {
+    this.activeWeapon = "worm";
+    if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
+    const t = this._resolveTarget();
+    if (!t) return;
+    this._createEvent(t, "worm");
   }
 
   triggerBlackHole() {
@@ -1708,6 +1857,70 @@ export class SpaceDestruction {
     ev.ds.userData.hullMat.uniforms.uGlow.value = cfg.glowIntensity;
 
     // Pure function of event time `ev.t`:
+    if (ev.mode === "worm") {
+      ev.ds.visible = false;
+      ev.beamGroup.visible = false;
+      ev.meltShell.visible = false;
+      ev.sliceDisk.visible = false;
+      ev.crackShell.visible = false;
+      ev.shockShell.visible = false;
+      const tW = ev.t;
+      const worm = ev.wormGroup;
+      const curve = ev.wormCurve;
+      if (worm && curve) {
+        if (!ev.sfxWorm && !this.scrubbing) { ev.sfxWorm = true; this.audio.playWorm(); }
+        const segs = worm.userData.segments;
+        const totalDur = 6.8;
+        const headU = Math.min(1.18, tW / totalDur);
+        const fadeOut = tW > 5.0 ? Math.max(0, 1.0 - (tW - 5.0) / 1.8) : 1.0;
+
+        worm.visible = fadeOut > 0.01;
+        worm.position.copy(targetLocal);
+
+        // Position each segment smoothly trailing behind the head with sinuous wiggle!
+        for (let i = 0; i < segs.length; i++) {
+          const s = segs[i];
+          const segU = headU - i * 0.022;
+          if (segU < 0 || segU > 1.0) {
+            s.group.visible = false;
+            continue;
+          }
+          s.group.visible = true;
+          const pos = curve.getPointAt(segU);
+          const nextPos = curve.getPointAt(Math.min(1.0, segU + 0.01));
+          // Subtle serpentine wiggle
+          pos.y += Math.sin(tW * 6.5 - i * 0.65) * R * 0.18;
+          s.group.position.copy(pos);
+          s.group.lookAt(nextPos.clone().add(targetLocal));
+
+          // Visible swallowed planet/Sun bulge traveling down the worm's body!
+          const gulpPhase = Math.max(0, tW - 2.65);
+          const bulgeDist = Math.abs(i - gulpPhase * 5.2);
+          const bulge = tW > 2.65 ? Math.exp(-bulgeDist * bulgeDist * 0.45) * 0.55 : 0;
+          s.group.scale.setScalar((1.0 + bulge) * Math.max(0.05, fadeOut));
+          s.bodyMat.opacity = fadeOut;
+          s.ringMat.opacity = 0.72 * fadeOut;
+        }
+
+        // Swallow target right as the head passes (0,0,0) (~headU ≈ 0.42 -> tW ≈ 2.65s)!
+        if (tW < 2.25) {
+          ev.target.anchor.visible = true;
+          ev.target.anchor.scale.setScalar(ev.origScale);
+          ev.flashMat.opacity = 0;
+        } else if (tW < 2.85) {
+          const g = (tW - 2.25) / 0.60;
+          ev.target.anchor.visible = true;
+          ev.target.anchor.scale.setScalar(ev.origScale * Math.max(0.04, 1.0 - Math.pow(g, 1.6)));
+          ev.flash.scale.setScalar(R * (1.2 + Math.sin(g * Math.PI) * 2.4));
+          ev.flashMat.opacity = Math.sin(g * Math.PI) * 0.55 * cfg.glowIntensity;
+        } else {
+          ev.target.anchor.visible = false;
+          this.destroyedKeys.add(ev.target.key);
+          ev.flashMat.opacity = Math.max(0, 0.35 - (tW - 2.85) * 0.8);
+        }
+      }
+      return;
+    }
     if (ev.mode === "blackhole") {
       ev.ds.visible = false;
       ev.beamGroup.visible = false;
