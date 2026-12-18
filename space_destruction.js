@@ -19,7 +19,7 @@ import * as THREE from "three";
 const TAU = Math.PI * 2.0;
 
 export const DESTRUCTION_CONFIG = {
-  stationRatio: 0.85,     // diameter = target diameter * stationRatio (0.2 - 3.0)
+  stationRatio: 2.2,      // colossal station diameter = target diameter * stationRatio (0.4 - 6.0)
   stationGap: 0.82,       // gap = targetRadius * stationGap
   warpDuration: 2.2,      // warp-in zoom duration (s)
   chargeDuration: 4.0,    // converging superlaser charge-up (s)
@@ -250,31 +250,26 @@ const MELT_FRAG = `
   }
   void main() {
     float ang = acos(clamp(dot(normalize(vObjDir), normalize(uImpactDir)), -1.0, 1.0));
-    float jag = (noise(vObjDir * 7.5 + uTime * 0.25) - 0.5) * 0.24 + (noise(vObjDir * 18.0) - 0.5) * 0.10;
+    float jag = (noise(vObjDir * 7.5 + uTime * 0.25) - 0.5) * 0.22 + (noise(vObjDir * 18.0) - 0.5) * 0.09;
     float d = ang + jag;
-    if (d > uFront + 0.20) discard;
+    if (d > uFront + 0.22) discard;
+
+    // Slice away melted side completely — reveals flat glowing molten cross-section band!
+    if (d < uFront - 0.26) discard;
 
     float lava = noise(vObjDir * 9.0 + vec3(uTime * 0.4, -uTime * 0.25, uTime * 0.3));
-    float cracks = abs(noise(vObjDir * 15.0 - uTime * 0.15) - 0.5) * 2.0;
-
     vec3 col;
     if (d > uFront) {
-      // Charred black crust edge with glowing yellow/orange fissure
-      float e = 1.0 - (d - uFront) / 0.20;
-      col = mix(vec3(0.05, 0.03, 0.02), vec3(1.0, 0.42, 0.04), smoothstep(0.35, 0.95, e));
+      float e = 1.0 - (d - uFront) / 0.22;
+      col = mix(vec3(0.05, 0.03, 0.02), vec3(1.0, 0.42, 0.04), smoothstep(0.32, 0.95, e));
     } else if (d > uFront - 0.14) {
-      // Blinding white -> yellow -> orange front band!
       float e = (d - (uFront - 0.14)) / 0.14;
-      col = mix(vec3(1.0, 0.65, 0.08), vec3(1.0, 0.98, 0.85), e);
-      col = mix(col, uBeamColor, smoothstep(0.85, 1.0, e) * 0.45);
+      col = mix(vec3(1.0, 0.65, 0.08), vec3(1.0, 0.99, 0.88), e);
+      col = mix(col, uBeamColor, smoothstep(0.82, 1.0, e) * 0.45);
     } else {
-      // Dissolved interior: glowing molten mantle shell + white-hot core near impact
-      float inner = clamp((uFront - d - 0.14) / 1.4, 0.0, 1.0);
-      vec3 mantle = mix(vec3(0.95, 0.24, 0.02), vec3(1.0, 0.86, 0.22), smoothstep(0.28, 0.72, lava));
-      mantle = mix(mantle, vec3(0.18, 0.05, 0.02), smoothstep(0.65, 0.92, cracks));
-      col = mix(mantle, vec3(1.0, 0.96, 0.80), inner * 0.55);
+      col = mix(vec3(0.95, 0.22, 0.02), vec3(1.0, 0.88, 0.25), smoothstep(0.25, 0.78, lava));
     }
-    gl_FragColor = vec4(col * (0.95 + 0.45 * uGlow), 1.0);
+    gl_FragColor = vec4(col * (1.05 + 0.55 * uGlow), 1.0);
   }
 `;
 
@@ -332,24 +327,26 @@ const NEBULA_FRAG = `
     float f = fbm(vObjDir * (4.2 + uLayer * 1.4) + warp * 1.6);
     float filament = pow(1.0 - abs(f * 2.0 - 1.0), 3.6);
 
-    // Exact Crab Nebula color gradient matching image_4beaf9.jpg:
-    // Electric cyan core -> white-pink inner veins -> lime/gold mid -> rust-orange/crimson rim
-    vec3 cCyan   = vec3(0.22, 0.80, 1.00);
-    vec3 cPink   = vec3(1.00, 0.78, 0.90);
-    vec3 cLime   = vec3(0.62, 0.96, 0.36);
-    vec3 cOrange = vec3(0.95, 0.42, 0.12);
+    // Crisp, hollow, lacy Crab Nebula filaments with dark transparent gaps between veins!
+    float vein = smoothstep(0.42, 0.84, filament);
+    float wisp = smoothstep(0.46, 0.82, f);
+    vec3 cCyan   = vec3(0.08, 0.82, 1.00);
+    vec3 cPink   = vec3(1.00, 0.38, 0.78);
+    vec3 cLime   = vec3(0.48, 1.00, 0.22);
+    vec3 cOrange = vec3(1.00, 0.34, 0.06);
 
     vec3 col;
     if (uLayer < 0.5) {
-      col = mix(cCyan, cPink, filament * 0.85);
+      col = mix(cCyan, cPink, vein);
     } else if (uLayer < 1.5) {
-      col = mix(cCyan * 0.8, cLime, smoothstep(0.25, 0.78, f)) + cPink * filament * 0.55;
+      col = mix(cCyan * 0.6, cLime, wisp) + cPink * vein * 0.9;
     } else {
-      col = mix(cLime * 0.85, cOrange, smoothstep(0.30, 0.82, rim + f * 0.35)) + cOrange * filament * 0.7;
+      col = mix(cLime * 0.55, cOrange, clamp(rim * 0.8 + wisp * 0.65, 0.0, 1.0)) + cOrange * vein * 1.15;
     }
 
-    float alpha = (0.18 + filament * 0.72 + rim * 0.42) * uOpacity;
-    gl_FragColor = vec4(col * uGlow * 1.15, clamp(alpha, 0.0, 1.0));
+    float alpha = (vein * 0.92 + wisp * 0.22 * rim) * uOpacity;
+    if (alpha < 0.02) discard;
+    gl_FragColor = vec4(col * uGlow * 1.25, clamp(alpha, 0.0, 0.95));
   }
 `;
 
@@ -365,6 +362,28 @@ const SHOCK_FRAG = `
     float rim = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDirW))), 2.4);
     float rip = 0.65 + 0.35 * sin(vObjDir.x * 16.0 + uTime * 8.0) * cos(vObjDir.y * 14.0 - uTime * 6.0);
     gl_FragColor = vec4(uColor * (0.8 + rim * 1.4) * rip, clamp(rim * uOpacity * 1.25, 0.0, 1.0));
+  }
+`;
+
+const CRACK_FRAG = `
+  uniform float uProgress;
+  uniform float uTime;
+  varying vec3 vObjDir;
+  float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float noise(vec3 x) {
+    vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+               mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);
+  }
+  void main() {
+    float n1 = abs(noise(vObjDir * 5.2) - 0.5) * 2.0;
+    float n2 = abs(noise(vObjDir * 11.5 + 3.1) - 0.5) * 2.0;
+    float width = 0.025 + uProgress * 0.14;
+    float c = max(smoothstep(width, 0.0, n1), smoothstep(width * 0.72, 0.0, n2) * smoothstep(0.25, 0.8, uProgress));
+    if (c < 0.05) discard;
+    float pulse = 0.85 + 0.25 * sin(uTime * 16.0);
+    vec3 col = mix(vec3(1.0, 0.32, 0.02), vec3(1.0, 0.96, 0.65), c * uProgress) * pulse;
+    gl_FragColor = vec4(col * 1.4, clamp(c * (0.5 + uProgress * 0.5), 0.0, 1.0));
   }
 `;
 
@@ -467,6 +486,7 @@ export class SpaceDestruction {
     this.remnants = []; // Persistent Crab Nebulas / debris fields
     this.activeEvent = null;
     this.scrubbing = false;
+    this.activeWeapon = "deathstar"; // "deathstar" | "detonate"
 
     this._texGreen = makeGlowTex("rgba(255,255,255,1)", "rgba(70,255,120,0.88)", "rgba(0,180,60,0.18)");
     this._texGold = makeGlowTex("rgba(255,255,235,1)", "rgba(255,160,50,0.82)", "rgba(180,40,10,0.14)");
@@ -514,6 +534,12 @@ export class SpaceDestruction {
     const rstBtn = mkBtn("RESET", "rgba(24,36,56,0.92)", "rgba(120,175,255,0.5)", "#d4e8ff");
     rstBtn.addEventListener("click", (e) => { e.stopPropagation(); this.resetAll(); });
 
+    const updateUI = () => {
+      dsBtn.style.outline = this.activeWeapon === "deathstar" ? "2px solid #fff3a6" : "none";
+      exBtn.style.outline = this.activeWeapon === "detonate" ? "2px solid #fff3a6" : "none";
+    };
+    this._updateSpaceWeaponUI = updateUI;
+    updateUI();
     row.append(dsBtn, exBtn, rstBtn);
     wrap.appendChild(row);
 
@@ -576,7 +602,7 @@ export class SpaceDestruction {
       r.appendChild(inp);
       dbg.appendChild(r);
     };
-    addSlider("Station Ratio", "stationRatio", 0.2, 3.0, 0.05);
+    addSlider("Station Ratio", "stationRatio", 0.4, 6.0, 0.1);
     addSlider("Gap Ratio", "stationGap", 0.3, 2.0, 0.05);
     addSlider("Melt Duration (s)", "meltDuration", 4, 20, 0.5);
     addSlider("Fragments", "fragmentCount", 12, 100, 4);
@@ -685,7 +711,7 @@ export class SpaceDestruction {
     this.scene.add(root);
 
     const ds = buildStationMesh(cfg.beamColor);
-    const dsRad = Math.max(R * cfg.stationRatio * 0.5, 1800);
+    const dsRad = Math.max(R * cfg.stationRatio * 0.5, target.kind === "star" ? R * 2.0 : 4200);
     this.scene.add(ds);
 
     const beamGroup = new THREE.Group();
@@ -722,6 +748,20 @@ export class SpaceDestruction {
     meltShell.frustumCulled = false;
     meltShell.visible = false;
     this.scene.add(meltShell);
+
+    // Slow glowing fissure crack shell before DETONATE bursts!
+    const crackMat = new THREE.ShaderMaterial({
+      vertexShader: NEBULA_VERT,
+      fragmentShader: CRACK_FRAG,
+      uniforms: { uProgress: { value: 0.0 }, uTime: { value: 0.0 } },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const crackShell = new THREE.Mesh(new THREE.SphereGeometry(R * 1.015, 42, 28), crackMat);
+    crackShell.frustumCulled = false;
+    crackShell.visible = false;
+    root.add(crackShell);
 
     // Shockwave Fresnel noise shell
     const shockCol = target.kind === "star" ? 0x5ce1ff : (target.kind === "gas" ? new THREE.Color(...target.palette[1]).getHex() : 0xff922e);
@@ -853,7 +893,7 @@ export class SpaceDestruction {
       mode,
       target,
       root, ds, dsRad,
-      beamGroup, meltShell, meltMat,
+      beamGroup, meltShell, meltMat, crackShell, crackMat,
       shockShell, shockMat,
       flash, flashMat,
       chunks, clouds, nebulaShells,
@@ -865,7 +905,19 @@ export class SpaceDestruction {
     };
   }
 
+  cycleWeapon() {
+    this.activeWeapon = this.activeWeapon === "deathstar" ? "detonate" : "deathstar";
+    if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
+  }
+
+  useWeapon() {
+    if (this.activeWeapon === "deathstar") this.triggerDeathStar();
+    else this.triggerDetonate();
+  }
+
   triggerDeathStar() {
+    this.activeWeapon = "deathstar";
+    if (this._updateSpaceWeaponUI) this._updateSpaceWeaponUI();
     const t = this._resolveTarget();
     if (!t) return;
     this._createEvent(t, "deathstar");
@@ -998,29 +1050,65 @@ export class SpaceDestruction {
         ev.ds.userData.focusOrbMat.opacity = 1.0;
         ev.ds.userData.tribBeams.forEach((m) => { m.opacity = 0.95; });
 
+        ev.ds.updateMatrixWorld(true);
         const focusWorld = ev.ds.userData.focusLocal.clone().applyMatrix4(ev.ds.matrixWorld);
         const impactDir = new THREE.Vector3().subVectors(focusWorld, targetLocal).normalize();
-        const impactPos = targetLocal.clone().addScaledVector(impactDir, R * 0.98);
-        const dist = focusWorld.distanceTo(impactPos);
+        const impactPos = targetLocal.clone().addScaledVector(impactDir, R * 0.40);
+        const dist = focusWorld.distanceTo(impactPos) * 1.06;
         ev.beamGroup.visible = true;
         ev.beamGroup.position.copy(focusWorld);
         ev.beamGroup.lookAt(impactPos);
         const pulse = 0.9 + 0.18 * Math.sin(ev.t * 38.0);
         ev.beamGroup.scale.set(pulse, pulse, dist);
 
-        // Expand melt front from 0.0 -> 3.2 rad (eats planet side-to-side!)
+        // Flatten/slice planet progressively from beam side all the way down to NOTHING!
+        const flatten = Math.max(0.001, 1.0 - Math.pow(u, 1.25));
+        ev.target.anchor.scale.set(
+          ev.origScale * flatten,
+          ev.origScale * (0.35 + 0.65 * flatten),
+          ev.origScale * flatten
+        );
         ev.meltShell.visible = true;
+        ev.meltShell.scale.setScalar(flatten * 1.04);
         ev.meltMat.uniforms.uImpactDir.value.copy(impactDir);
-        ev.meltMat.uniforms.uFront.value = -0.05 + u * 3.25;
+        ev.meltMat.uniforms.uFront.value = 0.25 + u * 2.95;
         ev.meltMat.uniforms.uTime.value = ev.t;
         ev.meltMat.uniforms.uGlow.value = cfg.glowIntensity;
       }
       ev.shockShell.visible = false;
       ev.flashMat.opacity = 0;
+    } else if (ev.mode === "deathstar") {
+      // Death Star melted it completely to NOTHING — no explosion, station retreats!
+      ev.beamGroup.visible = false;
+      ev.meltShell.visible = false;
+      ev.shockShell.visible = false;
+      ev.flashMat.opacity = 0;
+      ev.target.anchor.visible = false;
+      this.destroyedKeys.add(ev.target.key);
+      const u = Math.min(1.0, (ev.t - tMelt) / 3.0);
+      ev.ds.visible = u < 1.0;
+      ev.ds.position.lerpVectors(holdPos, farPos, u * u);
+    } else if (ev.t < tMelt + 3.0) {
+      // DETONATE Phase A: slowly CRACK the planet open with glowing fissures before boom!
+      const u = (ev.t - tMelt) / 3.0;
+      ev.ds.visible = false;
+      ev.beamGroup.visible = false;
+      ev.meltShell.visible = false;
+      ev.shockShell.visible = false;
+      ev.flashMat.opacity = 0;
+      ev.target.anchor.visible = true;
+      ev.target.anchor.scale.setScalar(ev.origScale * (1.0 + u * 0.08));
+      ev.crackShell.visible = true;
+      ev.crackShell.scale.setScalar(1.0 + u * 0.08);
+      ev.crackMat.uniforms.uProgress.value = u;
+      ev.crackMat.uniforms.uTime.value = ev.t;
+      ev.root.position.x += (Math.random() - 0.5) * R * 0.04 * u;
+      ev.root.position.y += (Math.random() - 0.5) * R * 0.04 * u;
     } else {
-      // Phase 3 / 4 / 5: Massive internal explosion / gas cloud / Crab Nebula supernova!
+      // DETONATE Phase B: Massive internal explosion / gas cloud / Crab Nebula supernova!
+      ev.crackShell.visible = false;
       if (!ev.sfxBoom && !this.scrubbing) { ev.sfxBoom = true; this.audio.playBoom(); }
-      const exT = Math.max(0, ev.t - tMelt);
+      const exT = Math.max(0, ev.t - (tMelt + 3.0));
       const u = Math.min(1.0, exT / cfg.explodeDuration);
       const fade = Math.max(0, 1.0 - Math.pow(u, ev.target.kind === "star" ? 2.1 : 1.4));
 

@@ -1354,6 +1354,8 @@ export class UniverseSandbox {
     } else if (this.scaleMode === 1 || this.scaleMode === 2) {
       if (this.solar.visible) {
         for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        if (this.spaceDestruction && this.spaceDestruction.destroyedKeys.has("body:" + key)) continue;
+
           const [p, r] = this._solarBodyAbsRadius(key);
           candidates.push([p, r, key === "sun" ? "star" : "planet"]);
         }
@@ -1515,6 +1517,8 @@ export class UniverseSandbox {
     }
     if (this.solar.visible && (this.scaleMode === 1 || this.scaleMode === 2)) {
       for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        if (this.spaceDestruction && this.spaceDestruction.destroyedKeys.has("body:" + key)) continue;
+
         const [p, r] = this._solarBodyAbsRadius(key);
         const pr = this._projectToScreen(p);
         if (!pr) continue;
@@ -1814,6 +1818,8 @@ export class UniverseSandbox {
         if (mode === 1) {
           let bestK = "earth", bestD = Infinity;
           for (const k of this.solar.bodyKeys) {
+            if (this.spaceDestruction && this.spaceDestruction.destroyedKeys.has("body:" + k)) continue;
+
             const d = vDist(this.solar.bodyAbs(k), camAbs);
             if (d < bestD) { bestD = d; bestK = k; }
           }
@@ -1862,6 +1868,8 @@ export class UniverseSandbox {
 
     if (this.solar.visible && (this.scaleMode === 1 || this.scaleMode === 2)) {
       for (const key of ["sun", ...this.solar.bodyKeys, "moon"]) {
+        if (this.spaceDestruction && this.spaceDestruction.destroyedKeys.has("body:" + key)) continue;
+
         const [bAbs, rad] = this._solarBodyAbsRadius(key);
         const pr = this._projectToScreen(bAbs);
         if (!pr) continue;
@@ -2239,6 +2247,7 @@ export class UniverseSandbox {
       } else if (k === "tab") {
         e.preventDefault();
         if (this.surface) this.surface.cycleWeapon();
+        else if (this.spaceDestruction) this.spaceDestruction.cycleWeapon();
       } else if (k === "m") {
         e.preventDefault();
         this.mouseCaptured = !this.mouseCaptured;
@@ -2250,6 +2259,7 @@ export class UniverseSandbox {
       else if (this.surface && k === "[") this.surface.setWalkSpeed(this.surface.walkSpeed - (this.surface.walkSpeed > 20 ? 10 : 3));
       else if (this.surface && k === "f") this.surface.fireWeapon();
       else if (this.surface && k === "r") this.surface.useWeapon();
+      else if (!this.surface && this.spaceDestruction && k === "r") this.spaceDestruction.useWeapon();
       else if (this.surface && k === "c") this.surface.clearCraters();
       else if (k === "h") this.goHome();
       else if (["1", "2", "3", "4"].includes(k)) this.setScaleMode(Number(k));
