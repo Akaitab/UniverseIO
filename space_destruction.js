@@ -1068,6 +1068,7 @@ export class SpaceDestruction {
   _buildHud() {
     if (this._hudEl) this._hudEl.remove();
     const wrap = document.createElement("div");
+    wrap.id = "stellar-destruction-hud";
     wrap.className = "hud-interactive";
     wrap.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:44;display:none;flex-direction:column;gap:5px;align-items:flex-end;background:rgba(7,10,17,0.88);border:1px solid rgba(80,255,130,0.42);border-radius:10px;padding:8px 10px;backdrop-filter:blur(10px);font:600 10px/1.2 'Inter',system-ui,sans-serif;color:#dbe9f5;pointer-events:auto;max-width:330px;";
 

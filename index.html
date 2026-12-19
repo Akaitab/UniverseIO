@@ -867,6 +867,111 @@
         font-size: 10px;
       }
     }
+
+    /* === Phone-specific compact HUD layout (does NOT affect PC) === */
+    @media (max-width: 980px) and (max-height: 560px), (max-width: 680px) {
+      .crumb {
+        top: 8px !important;
+        left: 8px !important;
+        right: auto !important;
+        transform: none !important;
+        padding: 4px 9px !important;
+        max-width: 44vw !important;
+      }
+      .crumb-title { font-size: 10px !important; letter-spacing: 0.08em !important; }
+      .crumb-sub { font-size: 8.5px !important; }
+
+      .nav {
+        top: 8px !important;
+        right: 8px !important;
+        gap: 4px !important;
+      }
+      .nav .btn {
+        padding: 4px 7px !important;
+        font-size: 8.5px !important;
+      }
+
+      .scale-panel {
+        top: 38px !important;
+        right: 8px !important;
+        min-width: 0 !important;
+        padding: 0 !important;
+      }
+      .scale-panel-head { padding: 4px 8px !important; font-size: 8.5px !important; }
+      .scale-btn { padding: 4px 7px !important; font-size: 8.5px !important; }
+
+      .panel, .exotics-panel {
+        top: 40px !important;
+        left: 8px !important;
+        width: 245px !important;
+        max-width: 56vw !important;
+        max-height: 54vh !important;
+        padding: 8px !important;
+        overflow-y: auto !important;
+        font-size: 9px !important;
+      }
+
+      /* Compact centered thrust pill instead of full-width bar */
+      .speed-panel {
+        left: 50% !important;
+        transform: translateX(-50%) !important;
+        bottom: 6px !important;
+        width: 205px !important;
+        max-width: 42vw !important;
+        padding: 4px 8px !important;
+        border-radius: 8px !important;
+      }
+      .speed-title { font-size: 7.5px !important; }
+      .speed-readout { font-size: 8.5px !important; }
+      .speed-foot { display: none !important; }
+
+      #btnLand {
+        bottom: 84px !important;
+        right: 8px !important;
+        left: auto !important;
+        transform: none !important;
+        padding: 6px 10px !important;
+        font-size: 9px !important;
+      }
+
+      /* Smaller touch joystick tucked neatly above bottom-left buttons */
+      #touchJoy {
+        width: 78px !important;
+        height: 78px !important;
+        bottom: 48px !important;
+        left: 10px !important;
+      }
+      #touchJoyKnob {
+        width: 30px !important;
+        height: 30px !important;
+      }
+      #touchUp, #touchDown {
+        width: 36px !important;
+        height: 30px !important;
+        font-size: 8.5px !important;
+        left: 96px !important;
+      }
+      #touchUp { bottom: 86px !important; }
+      #touchDown { bottom: 50px !important; }
+
+      /* Compact audio buttons pinned cleanly bottom-left */
+      #stellar-audio-wrap {
+        bottom: 6px !important;
+        left: 8px !important;
+        transform: scale(0.84);
+        transform-origin: bottom left;
+      }
+
+      /* Compact space destruction bar pinned cleanly bottom-right */
+      #stellar-destruction-hud {
+        bottom: 6px !important;
+        right: 8px !important;
+        max-width: 235px !important;
+        padding: 5px 6px !important;
+        transform: scale(0.80);
+        transform-origin: bottom right;
+      }
+    }
   </style>
   <script type="importmap">
     {

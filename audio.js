@@ -81,9 +81,10 @@ export class StellarAudio {
   _buildUI() {
     if (this._wrap) return;
     const wrap = document.createElement("div");
+    wrap.id = "stellar-audio-wrap";
     wrap.className = "hud-interactive";
     wrap.style.cssText =
-      "position:fixed;bottom:16px;left:16px;z-index:48;display:flex;flex-direction:column;gap:6px;align-items:flex-start;pointer-events:auto;font:600 10px/1.2 'Inter',system-ui,sans-serif;color:#dbe9f5;";
+      "position:fixed;bottom:58px;left:16px;z-index:48;display:flex;flex-direction:column;gap:6px;align-items:flex-start;pointer-events:auto;font:600 10px/1.2 'Inter',system-ui,sans-serif;color:#dbe9f5;";
 
     const panel = document.createElement("div");
     panel.style.cssText =
